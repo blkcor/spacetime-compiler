@@ -1,0 +1,37 @@
+server/api/compile.post.ts
+  s_6fa17d84e7d1fe::t_79d534d36f5fb6 1-32
+server/api/parse.post.ts
+  s_6fa17d84e7d1fe::t_34e53af12fafae 1-23
+server/api/presets.get.ts
+  s_6fa17d84e7d1fe::t_94039dc93d1541 1-17
+server/api/recompile.post.ts
+  s_6fa17d84e7d1fe::t_97c37cb2bcc142 1-20
+stores/itinerary.ts
+  s_6fa17d84e7d1fe::t_bc978ad425eda2 1-237
+tests/compiler.test.ts
+  s_7fbf49dd22f3d7::t_390c20e2f49cdb 1-97
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "821dc8c10395399a147e700f245b0cdd8d679974",
+  "prompts": {},
+  "sessions": {
+    "s_6fa17d84e7d1fe": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25ef8-3e61-70f0-9449-bf5c31192089",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenzilong <chenzilong@xiaohongshu.com>"
+    },
+    "s_7fbf49dd22f3d7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25ef8-3e61-7293-a7c0-e4ddae794be9",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenzilong <chenzilong@xiaohongshu.com>"
+    }
+  }
+}
