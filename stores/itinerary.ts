@@ -7,6 +7,8 @@ import type {
   CompileResult,
   CompileStreamEvent,
   DayPlan,
+  HotelCandidate,
+  HotelHubRecommendation,
   ParseResult,
   PoiInsightResponse,
   PoiItem,
@@ -15,6 +17,7 @@ import type {
   RefineResult,
   SpatialIsland,
   TimelineNode,
+  TransportStrategy,
 } from '~/shared/types/itinerary'
 
 export interface PresetSummary {
@@ -68,6 +71,13 @@ export const useItineraryStore = defineStore('itinerary', () => {
   const activeDayIndex = ref<number>(1)
   const startTime = ref<string>('09:30')
   const pace = ref<number>(45)
+  const transportStrategy = ref<TransportStrategy>('balanced')
+  const startAnchor = ref<PoiItem | null>(null)
+  const endAnchor = ref<PoiItem | null>(null)
+  const anchorResolving = ref<boolean>(false)
+  const hotelHub = ref<HotelHubRecommendation | null>(null)
+  const hotelHubLoading = ref<boolean>(false)
+  const showHotelHubOnMap = ref<boolean>(false)
   const rawInputText = ref<string>('')
 
   const rawPois = ref<PoiItem[]>([])
@@ -266,6 +276,10 @@ export const useItineraryStore = defineStore('itinerary', () => {
     compileStage.value = 'idle'
     compileProgress.value = 0
     compileStageMessage.value = ''
+    startAnchor.value = null
+    endAnchor.value = null
+    hotelHub.value = null
+    showHotelHubOnMap.value = false
     errorMsg.value = ''
     resetChaosState()
   }
@@ -301,6 +315,10 @@ export const useItineraryStore = defineStore('itinerary', () => {
     mustVisitIds.value = parsed.pois.filter(p => p.mustVisit).map(p => p.id)
     parkedIslandIds.value = []
     durationOverrides.value = {}
+    startAnchor.value = null
+    endAnchor.value = null
+    hotelHub.value = null
+    showHotelHubOnMap.value = false
     resetChaosState()
   }
 
@@ -637,6 +655,9 @@ export const useItineraryStore = defineStore('itinerary', () => {
           pois: targetPois,
           startTime: startTime.value,
           pace: pace.value,
+          transportStrategy: transportStrategy.value,
+          startAnchor: startAnchor.value ?? undefined,
+          endAnchor: endAnchor.value ?? undefined,
           preserveOrder,
           durationOverrides: durationOverrides.value,
           mustVisitIds: mustVisitIds.value,
@@ -653,6 +674,10 @@ export const useItineraryStore = defineStore('itinerary', () => {
         result.savedTravelMin = Math.max(
           0,
           prevCompiled.rawMetrics.totalTravelMin - result.compiledMetrics.totalTravelMin,
+        )
+        result.savedTransportCostYuan = Math.max(
+          0,
+          (prevCompiled.rawMetrics.totalTransportCostYuan ?? 0) - (result.compiledMetrics.totalTransportCostYuan ?? 0),
         )
       } else {
         resetChaosState()
@@ -680,6 +705,129 @@ export const useItineraryStore = defineStore('itinerary', () => {
     days.value = clamped
     await compileCurrent(false)
     activeDayIndex.value = clamped > 1 ? 0 : 1
+  }
+
+  /** 切换出行策略：省钱 / 均衡 / 省力 */
+  async function setTransportStrategy(strategy: TransportStrategy) {
+    if (transportStrategy.value === strategy) return
+    transportStrategy.value = strategy
+    if (compiled.value) {
+      await compileCurrent(false)
+      if (hotelHub.value) {
+        void fetchHotelHub()
+      }
+    }
+  }
+
+  /** 解析并设置起点/终点硬锚点（高铁站/机场/酒店） */
+  async function setAnchorByQuery(role: 'start' | 'end', query: string) {
+    const trimmed = query.trim()
+    if (!trimmed) return
+    anchorResolving.value = true
+    errorMsg.value = ''
+    try {
+      const res = await $fetch<{ poi: PoiItem }>('/api/anchor-resolve', {
+        method: 'POST',
+        body: {
+          query: trimmed,
+          city: city.value || compiled.value?.city || '上海',
+          role,
+        },
+      })
+      if (role === 'start') startAnchor.value = res.poi
+      else endAnchor.value = res.poi
+      if (compiled.value) {
+        await compileCurrent(false)
+      }
+    } catch (err) {
+      errorMsg.value = err instanceof Error ? err.message : `未能识别「${trimmed}」`
+    } finally {
+      anchorResolving.value = false
+    }
+  }
+
+  /** 将推荐酒店直接设为行程起终点锚点 */
+  async function setHotelAsAnchor(hotel: HotelCandidate) {
+    const basePoi: PoiItem = {
+      id: `anchor-hotel-${hotel.id}`,
+      name: hotel.name,
+      city: city.value || compiled.value?.city || '上海',
+      district: hotel.district,
+      address: hotel.address,
+      location: hotel.location,
+      category: 'business',
+      indoor: true,
+      openTime: '00:00',
+      closeTime: '23:59',
+      durationMin: 15,
+      tags: ['住店锚点'],
+      rating: hotel.rating,
+      cost: hotel.cost,
+    }
+    startAnchor.value = { ...basePoi, id: `anchor-start-${hotel.id}`, isAnchor: 'start' }
+    endAnchor.value = { ...basePoi, id: `anchor-end-${hotel.id}`, isAnchor: 'end' }
+    if (compiled.value) {
+      await compileCurrent(false)
+    }
+  }
+
+  async function clearAnchor(role: 'start' | 'end') {
+    if (role === 'start') startAnchor.value = null
+    else endAnchor.value = null
+    if (compiled.value) {
+      await compileCurrent(false)
+    }
+  }
+
+  /** 在两站之间插入顺路走廊检索到的餐厅/咖啡馆 */
+  async function insertCorridorPoi(dayIndex: number, afterIndex: number, poi: PoiItem) {
+    if (!compiled.value) return
+    const targetPlan = compiled.value.dayPlans.find(dp => dp.dayIndex === dayIndex)
+    if (!targetPlan) return
+    const dayPois = targetPlan.nodes.map(n => n.poi).filter(p => !p.isAnchor)
+    // 计算不含起点锚点时的插入位
+    const hasStartAnchor = Boolean(targetPlan.nodes[0]?.poi.isAnchor === 'start')
+    const insertIdx = Math.max(0, Math.min(dayPois.length, hasStartAnchor ? afterIndex : afterIndex + 1))
+    const nextDayPois = [
+      ...dayPois.slice(0, insertIdx),
+      poi,
+      ...dayPois.slice(insertIdx),
+    ]
+    if (!rawPois.value.some(p => p.id === poi.id)) {
+      rawPois.value = [...rawPois.value, poi]
+    }
+    await reorderDayNodes(dayIndex, nextDayPois)
+  }
+
+  /** 空间重心反推最优住店热区 */
+  async function fetchHotelHub() {
+    const activePois = (compiled.value?.nodes ?? []).map(n => n.poi).filter(p => !p.isAnchor)
+    if (activePois.length === 0) return
+    hotelHubLoading.value = true
+    try {
+      const res = await $fetch<{ hub: HotelHubRecommendation | null }>('/api/hotel-hub', {
+        method: 'POST',
+        body: {
+          city: city.value || compiled.value?.city || '上海',
+          pois: activePois,
+          strategy: transportStrategy.value,
+        },
+      })
+      hotelHub.value = res.hub
+    } catch {
+      hotelHub.value = null
+    } finally {
+      hotelHubLoading.value = false
+    }
+  }
+
+  async function toggleHotelHubOnMap() {
+    if (!hotelHub.value && !hotelHubLoading.value) {
+      await fetchHotelHub()
+    }
+    if (hotelHub.value) {
+      showHotelHubOnMap.value = !showHotelHubOnMap.value
+    }
   }
 
   /** 一键将远郊跨区点拆成独立新一天（非暴力解法 1） */
@@ -979,6 +1127,13 @@ export const useItineraryStore = defineStore('itinerary', () => {
     parkedIslands,
     startTime,
     pace,
+    transportStrategy,
+    startAnchor,
+    endAnchor,
+    anchorResolving,
+    hotelHub,
+    hotelHubLoading,
+    showHotelHubOnMap,
     rawInputText,
     rawPois,
     compiled,
@@ -1033,6 +1188,13 @@ export const useItineraryStore = defineStore('itinerary', () => {
     refineWithChat,
     compileCurrent,
     setDays,
+    setTransportStrategy,
+    setAnchorByQuery,
+    setHotelAsAnchor,
+    clearAnchor,
+    insertCorridorPoi,
+    fetchHotelHub,
+    toggleHotelHubOnMap,
     splitOutliersToNewDay,
     toggleMustVisit,
     lockAllRetainedOutliers,

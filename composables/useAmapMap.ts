@@ -3,6 +3,7 @@ import type {
   AffectedNodeRecord,
   CompileResult,
   GeoPoint,
+  HotelHubRecommendation,
   PoiItem,
   SeverityLevel,
   TransportMode,
@@ -16,6 +17,8 @@ export interface MapRenderPayload {
   activeNodeIndex: number
   affectedNodes: AffectedNodeRecord[]
   streamingPois?: PoiItem[]
+  hotelHub?: HotelHubRecommendation | null
+  showHotelHub?: boolean
 }
 
 const SEVERITY_COLORS: Record<SeverityLevel, string> = {
@@ -128,6 +131,16 @@ function buildLegBadgeHtml(text: string, color: string) {
   return `
     <div style="transform:translate(-50%,-50%);padding:2px 7px;border-radius:999px;background:rgba(255,255,255,0.95);border:1px solid ${color}55;color:${color};font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 2px 8px rgba(15,23,42,0.12);">
       ${escapeHtml(text)}
+    </div>
+  `
+}
+
+function buildHotelHubBadgeHtml(hub: HotelHubRecommendation) {
+  return `
+    <div style="transform:translate(-50%,-50%);display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;background:rgba(67,56,202,0.94);color:#ffffff;font-size:11px;font-weight:700;white-space:nowrap;box-shadow:0 6px 18px rgba(67,56,202,0.34);border:1.5px solid rgba(255,255,255,0.85);">
+      <span>🏨</span>
+      <span>住店热区 · ${escapeHtml(hub.district)}</span>
+      <span style="padding:1px 6px;border-radius:999px;background:rgba(255,255,255,0.2);font-size:10px;font-weight:600;">日均省${hub.estimatedDailySavedMin}m</span>
     </div>
   `
 }
@@ -361,7 +374,7 @@ export function useAmapMap(
     if (!L || !leafletMap || !leafletLayerGroup) return
     leafletLayerGroup.clearLayers()
 
-    const { compiled, rawPois, compareMode, activeDayIndex, activeNodeIndex, affectedNodes, streamingPois } = payload
+    const { compiled, rawPois, compareMode, activeDayIndex, activeNodeIndex, affectedNodes, streamingPois, hotelHub, showHotelHub } = payload
     const boundsCoords: [number, number][] = []
 
     // 0. 流式编译实时落点
@@ -571,8 +584,14 @@ export function useAmapMap(
           boundsCoords.push([node.poi.location.lat, node.poi.location.lng])
           const isCurrentActive = (!isOverview && idx === activeNodeIndex)
             || (isOverview && plan.dayIndex === 1 && idx === activeNodeIndex)
-          const markerColor = isMultiDay ? plan.themeColor : node.clusterColor
-          const label = isOverview ? `D${plan.dayIndex}-${idx + 1}` : String(idx + 1)
+          const markerColor = node.poi.isAnchor
+            ? '#0F172A'
+            : (isMultiDay ? plan.themeColor : node.clusterColor)
+          const label = node.poi.isAnchor === 'start'
+            ? '起'
+            : node.poi.isAnchor === 'end'
+              ? '终'
+              : (isOverview ? `D${plan.dayIndex}-${idx + 1}` : String(idx + 1))
 
           // 智能减负：点数较多时非重点站点悬停展开气泡，消除市区标签打架
           const shouldHoverOnly = totalRenderedStops > 6
@@ -607,6 +626,28 @@ export function useAmapMap(
           marker.on('click', () => onSelectNode?.(idx, plan.dayIndex))
         })
       }
+
+      if (showHotelHub && hotelHub && !options?.compact) {
+        L.circle([hotelHub.center.lat, hotelHub.center.lng], {
+          radius: hotelHub.radiusMeters,
+          color: '#4338CA',
+          weight: 2,
+          dashArray: '6 6',
+          fillColor: '#6366F1',
+          fillOpacity: 0.12,
+        }).addTo(leafletLayerGroup)
+
+        const hubIcon = L.divIcon({
+          className: 'stc-leaflet-div-icon',
+          html: buildHotelHubBadgeHtml(hotelHub),
+          iconSize: [0, 0],
+        })
+        L.marker([hotelHub.center.lat, hotelHub.center.lng], {
+          icon: hubIcon,
+          interactive: false,
+          zIndexOffset: 280,
+        }).addTo(leafletLayerGroup)
+      }
     }
 
     const sig = `${compiled?.city ?? ''}:${compiled?.days ?? 1}:${activeDayIndex}:${compareMode}:${compiled?.nodes.map(n => n.poi.id).join(',') ?? ''}`
@@ -629,7 +670,7 @@ export function useAmapMap(
       amapOverlays = []
     }
 
-    const { compiled, rawPois, compareMode, activeDayIndex, activeNodeIndex, affectedNodes, streamingPois } = payload
+    const { compiled, rawPois, compareMode, activeDayIndex, activeNodeIndex, affectedNodes, streamingPois, hotelHub, showHotelHub } = payload
     const addOverlay = (ov: unknown) => {
       amapOverlays.push(ov)
       amapInstance.add(ov)
@@ -828,8 +869,14 @@ export function useAmapMap(
         plan.nodes.forEach((node, idx) => {
           const isCurrentActive = (!isOverview && idx === activeNodeIndex)
             || (isOverview && plan.dayIndex === 1 && idx === activeNodeIndex)
-          const markerColor = isMultiDay ? plan.themeColor : node.clusterColor
-          const label = isOverview ? `D${plan.dayIndex}-${idx + 1}` : String(idx + 1)
+          const markerColor = node.poi.isAnchor
+            ? '#0F172A'
+            : (isMultiDay ? plan.themeColor : node.clusterColor)
+          const label = node.poi.isAnchor === 'start'
+            ? '起'
+            : node.poi.isAnchor === 'end'
+              ? '终'
+              : (isOverview ? `D${plan.dayIndex}-${idx + 1}` : String(idx + 1))
 
           const shouldHoverOnly = totalRenderedStops > 6
             && !isCurrentActive
@@ -861,6 +908,25 @@ export function useAmapMap(
           addOverlay(marker)
           fitOverlays.push(marker)
         })
+      }
+
+      if (showHotelHub && hotelHub && !options?.compact) {
+        addOverlay(new AMapNS.Circle({
+          center: [hotelHub.center.lng, hotelHub.center.lat],
+          radius: hotelHub.radiusMeters,
+          strokeColor: '#4338CA',
+          strokeWeight: 2,
+          strokeStyle: 'dashed',
+          fillColor: '#6366F1',
+          fillOpacity: 0.12,
+        }))
+        addOverlay(new AMapNS.Marker({
+          position: [hotelHub.center.lng, hotelHub.center.lat],
+          content: buildHotelHubBadgeHtml(hotelHub),
+          offset: new AMapNS.Pixel(0, 0),
+          zIndex: 280,
+          clickable: false,
+        }))
       }
 
       const sig = `${compiled.city}:${compiled.days}:${activeDayIndex}:${compareMode}:${compiled.nodes.map(n => n.poi.id).join(',')}`

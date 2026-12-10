@@ -59,6 +59,8 @@ export interface PoiItem {
   cost?: string
   /** 营业时间详细说明 */
   openTimeDesc?: string
+  /** 是否为行程起终点硬约束锚点 */
+  isAnchor?: 'start' | 'end'
   source?: 'preset' | 'amap_mcp' | 'llm_fallback' | 'plan_b'
   isPlanB?: boolean
   replacesPoiId?: string
@@ -66,7 +68,49 @@ export interface PoiItem {
 }
 
 export type TransportMode = 'walk' | 'transit' | 'drive'
+export type TransportStrategy = 'budget' | 'balanced' | 'comfort'
 export type SeverityLevel = 'smooth' | 'moderate' | 'congested'
+
+export interface DayWeatherForecast {
+  date: string
+  dayWeather: string
+  nightWeather: string
+  dayTemp: string
+  nightTemp: string
+  isRainy: boolean
+}
+
+export interface GoldenWindowTag {
+  kind: 'sunset' | 'meal' | 'night' | 'morning'
+  label: string
+}
+
+export interface HotelCandidate {
+  id: string
+  name: string
+  district: string
+  address: string
+  location: GeoPoint
+  rating?: string
+  cost?: string
+  distanceMeters: number
+}
+
+export interface HotelHubRecommendation {
+  center: GeoPoint
+  district: string
+  radiusMeters: number
+  avgCommuteMin: number
+  estimatedDailySavedMin: number
+  estimatedDailySavedYuan: number
+  hotels: HotelCandidate[]
+  source: 'amap' | 'estimated'
+}
+
+export interface CorridorPlaceCandidate extends PoiItem {
+  detourMeters: number
+  extraMin: number
+}
 
 export interface TravelLeg {
   fromId: string
@@ -121,6 +165,8 @@ export interface TimelineNode {
   affectedReason?: string
   /** 是否为当日未剥离的远郊绕行点 */
   isOutlierWarning?: boolean
+  /** 命中的黄金时段标签（如日落窗、饭点、夜景） */
+  goldenWindow?: GoldenWindowTag
 }
 
 export interface DayPlan {
@@ -132,6 +178,10 @@ export interface DayPlan {
   nodes: TimelineNode[]
   clusters: MicroCluster[]
   metrics: RouteMetrics
+  /** 该日高德真实天气预报（若有） */
+  weather?: DayWeatherForecast
+  /** 天气联动排日说明（如雨天优先室内） */
+  weatherNote?: string
 }
 
 export interface RouteMetrics {
@@ -153,6 +203,14 @@ export interface CompileRequest {
   startTime?: string
   /** 节奏滑块：0 = 特种兵打卡，50 = 均衡，100 = 松弛感慢游 */
   pace?: number
+  /** 出行费用/舒适策略：budget=省钱优先地铁步行，balanced=均衡，comfort=省力优先打车 */
+  transportStrategy?: TransportStrategy
+  /** 每日/行程起点硬锚点（如高铁站/酒店） */
+  startAnchor?: PoiItem
+  /** 每日/行程终点硬锚点（如机场/酒店） */
+  endAnchor?: PoiItem
+  /** 真实天气预报数组（按天对应，用于雨天室内自动匹配） */
+  weatherForecasts?: DayWeatherForecast[]
   /** 为 true 时保留传入 pois 顺序（用于前端拖拽调序/改时长后实时重算） */
   preserveOrder?: boolean
   /** 按 poi.id 覆盖停留时长（分钟） */
@@ -172,6 +230,11 @@ export interface CompileResult {
   days: number
   startTime: string
   pace: number
+  transportStrategy: TransportStrategy
+  startAnchor?: PoiItem
+  endAnchor?: PoiItem
+  weatherAdjusted?: boolean
+  weatherSummary?: string
   rawOrderIds: string[]
   rawLegs: TravelLeg[]
   rawMetrics: RouteMetrics

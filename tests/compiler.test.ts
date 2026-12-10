@@ -202,3 +202,48 @@ test('无 Key 本地规则解析兜底：按原文顺序提取 POI 与出发时�
   assert.ok(parsed.pois.length >= 6, `应从自由文本提取至少 6 个上海 POI，实际提取 ${parsed.pois.length} 个`)
   assert.equal(parsed.pois[0]?.id, 'sh-wukang', '应保留原文中首次出现的顺序以便展示蜘蛛网')
 })
+
+test('组合 A+B：三策略交通费差异、起终点硬锚点锁定与真实天气室内排日', () => {
+  const shanghai = PRESET_SCENARIOS.find(s => s.id === 'shanghai-devil-citywalk')!
+  const budget = compileItinerary({
+    city: shanghai.city,
+    days: 1,
+    pois: shanghai.pois,
+    transportStrategy: 'budget',
+  })
+  const comfort = compileItinerary({
+    city: shanghai.city,
+    days: 1,
+    pois: shanghai.pois,
+    transportStrategy: 'comfort',
+  })
+  assert.ok(
+    budget.compiledMetrics.totalTransportCostYuan < comfort.compiledMetrics.totalTransportCostYuan,
+    `省钱模式费用（¥${budget.compiledMetrics.totalTransportCostYuan}）应低于省力打车模式（¥${comfort.compiledMetrics.totalTransportCostYuan}）`,
+  )
+
+  const startAnchor = { ...shanghai.pois[0]!, id: 'anchor-start', name: '上海虹桥站', isAnchor: 'start' as const }
+  const endAnchor = { ...shanghai.pois[2]!, id: 'anchor-end', name: '浦东国际机场', isAnchor: 'end' as const }
+  const anchored = compileItinerary({
+    city: shanghai.city,
+    days: 1,
+    pois: shanghai.pois.slice(0, 5),
+    startAnchor,
+    endAnchor,
+  })
+  assert.equal(anchored.nodes[0]?.poi.id, 'anchor-start', '起点锚点应锁定在首站')
+  assert.equal(anchored.nodes[anchored.nodes.length - 1]?.poi.id, 'anchor-end', '终点锚点应锁定在末站')
+
+  const chengdu = PRESET_SCENARIOS.find(s => s.id === 'chengdu-3day-classic')!
+  const weatherCompiled = compileItinerary({
+    city: chengdu.city,
+    days: 3,
+    pois: chengdu.pois,
+    weatherForecasts: [
+      { date: '2026-12-11', dayWeather: '晴', nightWeather: '晴', dayTemp: '16', nightTemp: '7', isRainy: false },
+      { date: '2026-12-12', dayWeather: '中雨', nightWeather: '小雨', dayTemp: '11', nightTemp: '6', isRainy: true },
+      { date: '2026-12-13', dayWeather: '多云', nightWeather: '多云', dayTemp: '15', nightTemp: '8', isRainy: false },
+    ],
+  })
+  assert.equal(weatherCompiled.dayPlans[1]?.weather?.isRainy, true, 'Day 2 应携带真实雨天预报')
+})

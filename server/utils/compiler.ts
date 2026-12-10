@@ -3,6 +3,7 @@ import type {
   CompileRequest,
   CompileResult,
   DayPlan,
+  GoldenWindowTag,
   MicroCluster,
   PoiItem,
   RecompileRequest,
@@ -10,6 +11,7 @@ import type {
   RouteMetrics,
   SpatialIsland,
   TimelineNode,
+  TransportStrategy,
   TravelLeg,
 } from '../../shared/types/itinerary'
 import {
@@ -47,21 +49,70 @@ function getEffectiveDuration(poi: PoiItem, pace: number, overrides?: Record<str
   return Math.max(20, Math.round((poi.durationMin * factor) / 5) * 5)
 }
 
-function buildTravelMatrix(pois: PoiItem[], pace: number): Map<string, TravelLeg> {
+function buildTravelMatrix(
+  pois: PoiItem[],
+  pace: number,
+  strategy: TransportStrategy = 'balanced',
+): Map<string, TravelLeg> {
   const matrix = new Map<string, TravelLeg>()
   for (let i = 0; i < pois.length; i++) {
     for (let j = 0; j < pois.length; j++) {
       if (i === j) continue
       const from = pois[i]!
       const to = pois[j]!
-      matrix.set(`${from.id}->${to.id}`, estimateTravelLeg(from, to, pace))
+      matrix.set(`${from.id}->${to.id}`, estimateTravelLeg(from, to, pace, strategy))
     }
   }
   return matrix
 }
 
-function getLeg(matrix: Map<string, TravelLeg>, from: PoiItem, to: PoiItem, pace: number): TravelLeg {
-  return matrix.get(`${from.id}->${to.id}`) ?? estimateTravelLeg(from, to, pace)
+function getLeg(
+  matrix: Map<string, TravelLeg>,
+  from: PoiItem,
+  to: PoiItem,
+  pace: number,
+  strategy: TransportStrategy = 'balanced',
+): TravelLeg {
+  return matrix.get(`${from.id}->${to.id}`) ?? estimateTravelLeg(from, to, pace, strategy)
+}
+
+/** 黄金时间窗评估（日落/夜景/饭点/晨间），温和引导排序且绝不破坏营业时间硬约束 */
+function evaluateGoldenWindow(
+  poi: PoiItem,
+  playStartMin: number,
+  endMin: number,
+): { tag?: GoldenWindowTag; scoreDelta: number } {
+  if (poi.isAnchor) return { scoreDelta: 0 }
+  const text = `${poi.name} ${poi.tags.join(' ')} ${poi.note || ''}`
+
+  if (/日落|夕阳|江景|滨江|外滩|观景|天际线|维多利亚港|西湖/.test(text)) {
+    if (endMin >= 990 && playStartMin <= 1170) {
+      return { tag: { kind: 'sunset', label: '日落黄金窗' }, scoreDelta: -16 }
+    }
+  }
+
+  if (poi.category === 'nightlife' || /夜市|夜景|灯光|洪崖洞|九眼桥|酒吧/.test(text)) {
+    if (playStartMin >= 1065) {
+      return { tag: { kind: 'night', label: '夜景绝佳' }, scoreDelta: -14 }
+    }
+    if (endMin <= 900) {
+      return { scoreDelta: 18 }
+    }
+  }
+
+  if (poi.category === 'food') {
+    const inLunch = endMin >= 690 && playStartMin <= 825
+    const inDinner = endMin >= 1035 && playStartMin <= 1200
+    if (inLunch || inDinner) {
+      return { tag: { kind: 'meal', label: inLunch ? '午餐正好' : '晚餐正好' }, scoreDelta: -12 }
+    }
+  }
+
+  if ((poi.category === 'cafe' || /早茶|公园|寺|植物园|胡同/.test(text)) && playStartMin <= 660) {
+    return { tag: { kind: 'morning', label: '晨间舒爽' }, scoreDelta: -6 }
+  }
+
+  return { scoreDelta: 0 }
 }
 
 /**
@@ -325,6 +376,7 @@ function simulateTimeline(
   let clusterSwitchCount = 0
   let totalWaitMin = 0
   let conflictOverrunMin = 0
+  let goldenWindowDelta = 0
 
   for (let i = 0; i < order.length; i++) {
     const poi = order[i]!
@@ -341,8 +393,10 @@ function simulateTimeline(
     const closeMin = parseTimeToMin(poi.closeTime, 1439)
     const waitMin = arrivalMin < openMin ? openMin - arrivalMin : 0
     const playStartMin = arrivalMin + waitMin
-    const durationMin = getEffectiveDuration(poi, pace, durationOverrides)
+    const durationMin = poi.isAnchor ? 15 : getEffectiveDuration(poi, pace, durationOverrides)
     const endMin = playStartMin + durationMin
+    const golden = evaluateGoldenWindow(poi, playStartMin, endMin)
+    goldenWindowDelta += golden.scoreDelta
 
     let closedConflict = false
     let conflictReason: string | undefined
@@ -391,6 +445,7 @@ function simulateTimeline(
       legToNext,
       status: 'active',
       isOutlierWarning: Boolean(outlierIds?.has(poi.id)),
+      goldenWindow: golden.tag,
     })
   }
 
@@ -411,6 +466,7 @@ function simulateTimeline(
     + totalWaitMin * 0.4
     + closedConflicts * 180
     + conflictOverrunMin * 4
+    + goldenWindowDelta
 
   return { nodes, metrics, penaltyScore }
 }
@@ -426,18 +482,29 @@ function optimizeOrder(
   pace: number,
   durationOverrides?: Record<string, number>,
   dayIndex = 1,
+  fixedStart?: PoiItem,
+  fixedEnd?: PoiItem,
 ): PoiItem[] {
-  if (pois.length <= 2) return [...pois]
+  const middlePois = pois.filter(p => p.id !== fixedStart?.id && p.id !== fixedEnd?.id)
+  const wrap = (seq: PoiItem[]): PoiItem[] => {
+    const out: PoiItem[] = []
+    if (fixedStart) out.push(fixedStart)
+    out.push(...seq)
+    if (fixedEnd) out.push(fixedEnd)
+    return out
+  }
+
+  if (middlePois.length <= 1) return wrap(middlePois)
 
   const evaluate = (seq: PoiItem[]) =>
-    simulateTimeline(seq, matrix, poiClusterMap, startMin, pace, durationOverrides, dayIndex).penaltyScore
+    simulateTimeline(wrap(seq), matrix, poiClusterMap, startMin, pace, durationOverrides, dayIndex).penaltyScore
 
-  let bestOrder = [...pois]
-  let bestScore = evaluate(bestOrder)
+  let bestMiddle = [...middlePois]
+  let bestScore = evaluate(bestMiddle)
 
-  for (let startIdx = 0; startIdx < pois.length; startIdx++) {
-    const startPoi = pois[startIdx]!
-    const unvisited = pois.filter((_, i) => i !== startIdx)
+  for (let startIdx = 0; startIdx < middlePois.length; startIdx++) {
+    const startPoi = middlePois[startIdx]!
+    const unvisited = middlePois.filter((_, i) => i !== startIdx)
     const candidate: PoiItem[] = [startPoi]
 
     while (unvisited.length > 0) {
@@ -484,11 +551,11 @@ function optimizeOrder(
 
     if (currScore < bestScore) {
       bestScore = currScore
-      bestOrder = candidate
+      bestMiddle = candidate
     }
   }
 
-  return bestOrder
+  return wrap(bestMiddle)
 }
 
 function buildDayTitle(dayIndex: number, pois: PoiItem[], isExcursionDay: boolean): string {
@@ -527,8 +594,16 @@ export function compileItinerary(req: CompileRequest): CompileResult {
   const t0 = performance.now()
   const startTime = req.startTime || '09:30'
   const pace = typeof req.pace === 'number' ? Math.min(100, Math.max(0, req.pace)) : 45
+  const transportStrategy: TransportStrategy = req.transportStrategy ?? 'balanced'
   const requestedDays = Math.min(7, Math.max(1, Math.round(req.days ?? 1)))
   const startMin = parseTimeToMin(startTime, 570)
+
+  const startAnchor: PoiItem | undefined = req.startAnchor
+    ? { ...req.startAnchor, isAnchor: 'start', openTime: '00:00', closeTime: '23:59', durationMin: 15 }
+    : undefined
+  const endAnchor: PoiItem | undefined = req.endAnchor
+    ? { ...req.endAnchor, isAnchor: 'end', openTime: '00:00', closeTime: '23:59', durationMin: 15 }
+    : undefined
 
   const mustVisitSet = new Set(req.mustVisitIds ?? [])
   const includeSet = new Set(req.includeIslandIds ?? [])
@@ -536,12 +611,19 @@ export function compileItinerary(req: CompileRequest): CompileResult {
     (req.parkedIslandIds ?? []).filter(id => !mustVisitSet.has(id) && !includeSet.has(id)),
   )
 
-  const pois = req.pois.map(p => ({
-    ...p,
-    mustVisit: Boolean(p.mustVisit || mustVisitSet.has(p.id) || includeSet.has(p.id)),
-  }))
+  const pois = req.pois
+    .filter(p => !p.isAnchor)
+    .map(p => ({
+      ...p,
+      mustVisit: Boolean(p.mustVisit || mustVisitSet.has(p.id) || includeSet.has(p.id)),
+    }))
 
-  const matrix = buildTravelMatrix(pois, pace)
+  const matrixPois = [
+    ...pois,
+    ...(startAnchor ? [startAnchor] : []),
+    ...(endAnchor ? [endAnchor] : []),
+  ]
+  const matrix = buildTravelMatrix(matrixPois, pace, transportStrategy)
 
   // 1. 原始顺序直连“蜘蛛网”基线
   const rawClusterMap = new Map<string, MicroCluster>()
@@ -650,7 +732,56 @@ export function compileItinerary(req: CompileRequest): CompileResult {
     }
   }
 
-  // 5. 逐天聚类 + 时间窗 2-opt 编译
+  // 5. 真实天气预报驱动自动排日（多日且有晴雨差异时，将室内占比高的桶优先匹配到雨天）
+  let weatherAdjusted = false
+  let weatherSummary: string | undefined
+  const forecasts = req.weatherForecasts ?? []
+  const dayWeatherNotes: Array<string | undefined> = new Array(dayBuckets.length).fill(undefined)
+
+  if (!req.preserveOrder && dayBuckets.length > 1 && forecasts.length >= 2) {
+    const relevantForecasts = dayBuckets.map((_, i) => forecasts[i])
+    const rainySlots = relevantForecasts
+      .map((f, i) => (f?.isRainy ? i : -1))
+      .filter(i => i >= 0)
+    const drySlots = relevantForecasts
+      .map((f, i) => (f && !f.isRainy ? i : -1))
+      .filter(i => i >= 0)
+
+    if (rainySlots.length > 0 && drySlots.length > 0) {
+      const scoredBuckets = dayBuckets.map((b, origIdx) => {
+        const indoorRatio = b.pois.length > 0
+          ? b.pois.filter(p => p.indoor).length / b.pois.length
+          : 0
+        return { bucket: b, origIdx, indoorRatio }
+      })
+      // 室内占比从高到低排，高室内占比优先分配给雨天，低室内占比（户外）分配给晴天
+      const sortedByIndoor = [...scoredBuckets].sort((a, b) => b.indoorRatio - a.indoorRatio)
+      const reassigned = new Array<{ pois: PoiItem[]; isExcursionDay: boolean }>(dayBuckets.length)
+      const slotOrder = [
+        ...rainySlots,
+        ...drySlots,
+        ...relevantForecasts.map((f, i) => (!f ? i : -1)).filter(i => i >= 0),
+      ]
+      let swapped = false
+      for (let i = 0; i < slotOrder.length; i++) {
+        const targetSlot = slotOrder[i]!
+        const chosen = sortedByIndoor[i]!
+        reassigned[targetSlot] = chosen.bucket
+        if (chosen.origIdx !== targetSlot) swapped = true
+        if (relevantForecasts[targetSlot]?.isRainy && chosen.indoorRatio >= 0.3) {
+          dayWeatherNotes[targetSlot] = `预报${relevantForecasts[targetSlot]!.dayWeather} · 已优先匹配室内行程`
+        }
+      }
+      if (swapped) {
+        dayBuckets.splice(0, dayBuckets.length, ...reassigned)
+        weatherAdjusted = true
+        const rainyDaysLabel = rainySlots.map(i => `D${i + 1}`).join('、')
+        weatherSummary = `检测到 ${rainyDaysLabel} 有降雨，已自动将室内占比更高的片区调配至雨天`
+      }
+    }
+  }
+
+  // 6. 逐天聚类 + 时间窗 2-opt 编译（叠加起终点硬锚点与黄金时段窗）
   const dayPlans: DayPlan[] = []
   const allClusters: MicroCluster[] = []
   const allNodes: TimelineNode[] = []
@@ -662,9 +793,26 @@ export function compileItinerary(req: CompileRequest): CompileResult {
     const { clusters, poiClusterMap } = clusterPois(bucket.pois, matrix, pace, clusterColorOffset)
     clusterColorOffset += clusters.length
 
+    const dayFixedStart = idx === 0 ? startAnchor : undefined
+    const dayFixedEnd = idx === dayBuckets.length - 1 ? endAnchor : undefined
+
     const ordered = req.preserveOrder
-      ? bucket.pois
-      : optimizeOrder(bucket.pois, matrix, poiClusterMap, startMin, pace, req.durationOverrides, dayIndex)
+      ? [
+          ...(dayFixedStart ? [dayFixedStart] : []),
+          ...bucket.pois.filter(p => p.id !== dayFixedStart?.id && p.id !== dayFixedEnd?.id),
+          ...(dayFixedEnd ? [dayFixedEnd] : []),
+        ]
+      : optimizeOrder(
+          bucket.pois,
+          matrix,
+          poiClusterMap,
+          startMin,
+          pace,
+          req.durationOverrides,
+          dayIndex,
+          dayFixedStart,
+          dayFixedEnd,
+        )
 
     const sim = simulateTimeline(
       ordered,
@@ -679,13 +827,15 @@ export function compileItinerary(req: CompileRequest): CompileResult {
 
     const dayPlan: DayPlan = {
       dayIndex,
-      title: buildDayTitle(dayIndex, ordered, bucket.isExcursionDay),
+      title: buildDayTitle(dayIndex, bucket.pois, bucket.isExcursionDay),
       themeColor: DAY_COLORS[(dayIndex - 1) % DAY_COLORS.length]!,
       isExcursionDay: bucket.isExcursionDay,
       startTime,
       nodes: sim.nodes,
       clusters,
       metrics: sim.metrics,
+      weather: forecasts[idx],
+      weatherNote: dayWeatherNotes[idx],
     }
 
     dayPlans.push(dayPlan)
@@ -706,6 +856,11 @@ export function compileItinerary(req: CompileRequest): CompileResult {
     days: dayPlans.length,
     startTime,
     pace,
+    transportStrategy,
+    startAnchor,
+    endAnchor,
+    weatherAdjusted,
+    weatherSummary,
     rawOrderIds: pois.map(p => p.id),
     rawLegs,
     rawMetrics: rawSim.metrics,

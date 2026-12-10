@@ -1,4 +1,5 @@
 import type { CompileStreamEvent, ParseRequest } from '../../shared/types/itinerary'
+import { fetchCityWeatherForecast } from '../utils/amapMcp'
 import { compileItinerary } from '../utils/compiler'
 import { parseItineraryIntent } from '../utils/llmParser'
 
@@ -82,12 +83,18 @@ export default defineEventHandler(async (event) => {
           progress: 94,
         })
 
+        const weatherForecasts = await fetchCityWeatherForecast(parsed.city, {
+          webKey: config.amapWebKey as string,
+          mcpUrl: config.amapMcpUrl as string,
+        })
+
         const compiled = compileItinerary({
           city: parsed.city,
           days: parsed.days,
           pois: parsed.pois,
           startTime: parsed.startTime,
           pace: parsed.pace,
+          weatherForecasts,
         })
 
         push({

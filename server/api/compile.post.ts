@@ -1,4 +1,5 @@
 import type { CompileRequest } from '../../shared/types/itinerary'
+import { fetchCityWeatherForecast } from '../utils/amapMcp'
 import { compileItinerary } from '../utils/compiler'
 
 export default defineEventHandler(async (event) => {
@@ -20,12 +21,24 @@ export default defineEventHandler(async (event) => {
     })
   }
 
+  const city = body.city || body.pois[0]?.city || '上海'
+  const config = useRuntimeConfig()
+  const weatherForecasts = body.weatherForecasts
+    ?? await fetchCityWeatherForecast(city, {
+      webKey: config.amapWebKey as string,
+      mcpUrl: config.amapMcpUrl as string,
+    })
+
   return compileItinerary({
-    city: body.city || body.pois[0]?.city || '上海',
+    city,
     days: body.days,
     pois: body.pois,
     startTime: body.startTime,
     pace: body.pace,
+    transportStrategy: body.transportStrategy,
+    startAnchor: body.startAnchor,
+    endAnchor: body.endAnchor,
+    weatherForecasts,
     preserveOrder: body.preserveOrder,
     durationOverrides: body.durationOverrides,
     mustVisitIds: body.mustVisitIds,

@@ -49,6 +49,9 @@ let previewTimer: ReturnType<typeof setInterval> | null = null
 const feedExpanded = ref(true)
 const presetsExpanded = ref(false)
 const refineExpanded = ref(true)
+const anchorsExpanded = ref(false)
+const startAnchorInput = ref('')
+const endAnchorInput = ref('')
 const uploadedImageUrl = ref<string>('')
 const uploadedImageName = ref<string>('')
 const isDraggingImage = ref(false)
@@ -182,6 +185,8 @@ function syncMap() {
     activeNodeIndex: store.activeNodeIndex,
     affectedNodes: store.affectedNodes,
     streamingPois: store.streamingPois,
+    hotelHub: store.hotelHub,
+    showHotelHub: store.showHotelHubOnMap,
   })
 }
 
@@ -195,6 +200,8 @@ watch(
     () => store.activeNodeIndex,
     () => store.affectedNodes,
     () => store.streamingPois,
+    () => store.hotelHub,
+    () => store.showHotelHubOnMap,
   ],
   () => syncMap(),
   { deep: true },
@@ -293,6 +300,22 @@ async function handleSendRefine(quickText?: string) {
   if (!text || store.refining) return
   if (!quickText) refineInput.value = ''
   await store.refineWithChat(text)
+}
+
+async function handleApplyAnchor(role: 'start' | 'end') {
+  const query = role === 'start' ? startAnchorInput.value.trim() : endAnchorInput.value.trim()
+  if (!query || store.anchorResolving) return
+  await store.setAnchorByQuery(role, query)
+  if (role === 'start') startAnchorInput.value = ''
+  else endAnchorInput.value = ''
+}
+
+async function handleToggleHotelHub() {
+  await store.toggleHotelHubOnMap()
+  if (store.showHotelHubOnMap) {
+    leftTab.value = 'islands'
+    leftPanelOpen.value = true
+  }
 }
 
 async function handleUseSuggestedPrompt() {
@@ -432,6 +455,22 @@ function handleToggleHistoryRecord(recordId: string) {
         >
           <span :class="previewPlaying ? 'i-lucide-pause' : 'i-lucide-images'" class="text-xs" />
           <span>{{ previewPlaying ? '预览中' : '实景口碑' }}</span>
+        </button>
+
+        <!-- 最优住店热区快捷开关 -->
+        <button
+          v-if="store.compareMode === 'compiled'"
+          type="button"
+          class="px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-all inline-flex items-center gap-1"
+          :class="store.showHotelHubOnMap
+            ? 'bg-indigo-600 text-white shadow-sm'
+            : 'bg-stone-100 text-stone-700 hover:bg-stone-200/80'"
+          :disabled="store.hotelHubLoading"
+          title="基于全部点位空间重心反推最优住店商圈与高分酒店"
+          @click="handleToggleHotelHub()"
+        >
+          <span class="i-lucide-bed-double text-xs" />
+          <span>{{ store.hotelHubLoading ? '算热区...' : '住店热区' }}</span>
         </button>
 
         <!-- 人话收益摘要（耗时 + 交通费用） -->
@@ -1192,6 +1231,97 @@ function handleToggleHistoryRecord(recordId: string) {
             </div>
           </div>
 
+          <!-- 模块 3.5：起终点硬锚点（高铁站/机场/酒店，可选） -->
+          <div
+            v-if="store.compiled"
+            class="rounded-2xl bg-stone-50/90 border border-stone-200/80 overflow-hidden"
+          >
+            <button
+              type="button"
+              class="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-stone-100/70 cursor-pointer transition-colors"
+              @click="anchorsExpanded = !anchorsExpanded"
+            >
+              <div class="flex items-center gap-1.5 text-[11px] font-semibold text-stone-700 min-w-0">
+                <span class="i-lucide-flag text-indigo-600 text-xs shrink-0" />
+                <span>起终点锚点</span>
+                <span
+                  v-if="store.startAnchor || store.endAnchor"
+                  class="px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-800 text-[9px] font-medium truncate"
+                >
+                  {{ [store.startAnchor ? `起:${store.startAnchor.name}` : '', store.endAnchor ? `终:${store.endAnchor.name}` : ''].filter(Boolean).join(' · ') }}
+                </span>
+              </div>
+              <span
+                class="text-stone-400 text-xs shrink-0"
+                :class="anchorsExpanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+              />
+            </button>
+
+            <div v-if="anchorsExpanded" class="px-3 pb-3 pt-0.5 space-y-2">
+              <div class="space-y-1">
+                <div class="flex items-center justify-between text-[10px] text-stone-500">
+                  <span>起点锚点（高铁站/酒店）</span>
+                  <button
+                    v-if="store.startAnchor"
+                    type="button"
+                    class="text-rose-600 hover:underline cursor-pointer"
+                    @click="store.clearAnchor('start')"
+                  >
+                    清除「{{ store.startAnchor.name }}」
+                  </button>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <input
+                    v-model="startAnchorInput"
+                    type="text"
+                    class="flex-1 rounded-lg bg-white border border-stone-200 px-2.5 py-1 text-[11px] text-stone-800 placeholder:text-stone-400 focus:outline-none focus:border-stone-500"
+                    :placeholder="store.startAnchor ? store.startAnchor.name : `如 ${store.city || '上海'}虹桥站`"
+                    @keydown.enter.prevent="handleApplyAnchor('start')"
+                  >
+                  <button
+                    type="button"
+                    class="px-2.5 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 disabled:opacity-40 text-white text-[10px] font-medium cursor-pointer"
+                    :disabled="store.anchorResolving || !startAnchorInput.trim()"
+                    @click="handleApplyAnchor('start')"
+                  >
+                    锁定
+                  </button>
+                </div>
+              </div>
+
+              <div class="space-y-1">
+                <div class="flex items-center justify-between text-[10px] text-stone-500">
+                  <span>终点锚点（机场/回酒店）</span>
+                  <button
+                    v-if="store.endAnchor"
+                    type="button"
+                    class="text-rose-600 hover:underline cursor-pointer"
+                    @click="store.clearAnchor('end')"
+                  >
+                    清除「{{ store.endAnchor.name }}」
+                  </button>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <input
+                    v-model="endAnchorInput"
+                    type="text"
+                    class="flex-1 rounded-lg bg-white border border-stone-200 px-2.5 py-1 text-[11px] text-stone-800 placeholder:text-stone-400 focus:outline-none focus:border-stone-500"
+                    :placeholder="store.endAnchor ? store.endAnchor.name : `如 ${store.city || '上海'}浦东机场`"
+                    @keydown.enter.prevent="handleApplyAnchor('end')"
+                  >
+                  <button
+                    type="button"
+                    class="px-2.5 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 disabled:opacity-40 text-white text-[10px] font-medium cursor-pointer"
+                    :disabled="store.anchorResolving || !endAnchorInput.trim()"
+                    @click="handleApplyAnchor('end')"
+                  >
+                    锁定
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- 模块 4：精选城市示例（紧凑胶囊 + 可展开） -->
           <div class="rounded-2xl bg-stone-50/90 border border-stone-200/80 overflow-hidden">
             <button
@@ -1257,6 +1387,78 @@ function handleToggleHistoryRecord(recordId: string) {
 
         <!-- Tab 2: 空间诊断 & 备选池 -->
         <div v-else-if="leftTab === 'islands'" class="p-3.5 overflow-y-auto overflow-x-hidden space-y-3">
+          <!-- 真实天气排日提示 -->
+          <div
+            v-if="store.compiled?.weatherSummary"
+            class="rounded-2xl p-3 bg-sky-50 border border-sky-200/80 flex items-start gap-2 text-[11px] text-sky-950"
+          >
+            <span class="i-lucide-cloud-rain text-sky-600 text-sm shrink-0 mt-0.5" />
+            <div class="space-y-0.5">
+              <div class="font-semibold">真实天气已联动排日</div>
+              <p class="text-[10px] text-sky-900/85 leading-relaxed">
+                {{ store.compiled.weatherSummary }}
+              </p>
+            </div>
+          </div>
+
+          <!-- 最优住店热区反推卡片 -->
+          <div
+            v-if="store.compiled"
+            class="rounded-2xl p-3 bg-indigo-50/75 border border-indigo-200/80 space-y-2"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
+                <span class="i-lucide-bed-double text-indigo-600 text-sm" />
+                <span>最优住店热区反推</span>
+              </div>
+              <button
+                type="button"
+                class="px-2.5 py-1 rounded-full text-[10px] font-medium cursor-pointer transition-colors"
+                :class="store.showHotelHubOnMap
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-white border border-indigo-200 text-indigo-800 hover:bg-indigo-100/60'"
+                :disabled="store.hotelHubLoading"
+                @click="store.toggleHotelHubOnMap()"
+              >
+                {{ store.hotelHubLoading ? '计算中...' : (store.showHotelHubOnMap ? '隐藏地图热区' : '地图高亮热区') }}
+              </button>
+            </div>
+
+            <template v-if="store.hotelHub">
+              <p class="text-[11px] text-indigo-950/90 leading-relaxed">
+                基于全部核心点位空间重心，建议住 <strong>{{ store.hotelHub.district }}</strong> 一带：距各站平均仅 <strong>{{ store.hotelHub.avgCommuteMin }}m</strong>，比住外围日均省约 <strong>{{ store.hotelHub.estimatedDailySavedMin }}m</strong> / <strong>¥{{ store.hotelHub.estimatedDailySavedYuan }}</strong>。
+              </p>
+
+              <div v-if="store.hotelHub.hotels.length > 0" class="space-y-1.5">
+                <div
+                  v-for="hotel in store.hotelHub.hotels"
+                  :key="hotel.id"
+                  class="rounded-xl p-2 bg-white/90 border border-indigo-100 flex items-center justify-between gap-2"
+                >
+                  <div class="min-w-0">
+                    <div class="text-[11px] font-semibold text-stone-900 truncate">{{ hotel.name }}</div>
+                    <div class="text-[10px] text-stone-500 flex items-center gap-1.5">
+                      <span v-if="hotel.rating" class="text-amber-600 font-semibold">★{{ hotel.rating }}</span>
+                      <span>距重心 {{ (hotel.distanceMeters / 1000).toFixed(1) }}km</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="px-2 py-1 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-medium shrink-0 cursor-pointer"
+                    title="将该酒店设为行程起点和终点锚点并重排"
+                    @click="store.setHotelAsAnchor(hotel)"
+                  >
+                    设为起终点
+                  </button>
+                </div>
+              </div>
+            </template>
+
+            <p v-else class="text-[11px] text-indigo-900/75 leading-relaxed">
+              还没订酒店？点击右上角按钮，基于你的全部打卡点反推通勤最短、最省打车费的住店商圈与高德高分酒店。
+            </p>
+          </div>
+
           <div v-if="store.dayPlans.length > 0" class="space-y-1.5">
             <div class="text-[11px] font-medium text-stone-500">
               {{ store.dayPlans.length > 1 ? '已划分的多日片区' : '已识别的顺路片区' }}

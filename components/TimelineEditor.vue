@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import type { SeverityLevel, TimelineNode } from '~/shared/types/itinerary'
+import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
+import type {
+  CorridorPlaceCandidate,
+  DayWeatherForecast,
+  GoldenWindowTag,
+  SeverityLevel,
+  TimelineNode,
+  TransportStrategy,
+} from '~/shared/types/itinerary'
 
 const store = useItineraryStore()
 const emit = defineEmits<{
@@ -8,6 +16,81 @@ const emit = defineEmits<{
 
 const dragFromIndex = ref<number | null>(null)
 const dragOverIndex = ref<number | null>(null)
+
+const STRATEGY_OPTIONS: Array<{ value: TransportStrategy; label: string; title: string }> = [
+  { value: 'budget', label: '省钱', title: '优先地铁与步行，压低交通费用' },
+  { value: 'balanced', label: '均衡', title: '短途步行/地铁，跨区打车' },
+  { value: 'comfort', label: '省力', title: '减少步行，优先高德打车直达' },
+]
+
+// 两站间顺路找吃喝 Popover 状态
+const openCorridorIdx = ref<number | null>(null)
+const corridorKind = ref<'food' | 'cafe'>('food')
+const corridorLoading = ref(false)
+const corridorCandidates = ref<CorridorPlaceCandidate[]>([])
+
+async function loadCorridorPlaces(legIdx: number, kind: 'food' | 'cafe') {
+  const fromNode = nodes.value[legIdx]
+  const toNode = nodes.value[legIdx + 1]
+  if (!fromNode || !toNode) return
+  corridorKind.value = kind
+  corridorLoading.value = true
+  corridorCandidates.value = []
+  try {
+    const excludeIds = (store.compiled?.nodes ?? []).map(n => n.poi.id)
+    const res = await $fetch<{ candidates: CorridorPlaceCandidate[] }>('/api/corridor-places', {
+      method: 'POST',
+      body: {
+        from: fromNode.poi,
+        to: toNode.poi,
+        city: store.city || store.compiled?.city || fromNode.poi.city,
+        kind,
+        excludeIds,
+      },
+    })
+    corridorCandidates.value = res.candidates ?? []
+  } catch {
+    corridorCandidates.value = []
+  } finally {
+    corridorLoading.value = false
+  }
+}
+
+function handleCorridorOpenChange(legIdx: number, open: boolean) {
+  if (open) {
+    openCorridorIdx.value = legIdx
+    void loadCorridorPlaces(legIdx, corridorKind.value)
+  } else if (openCorridorIdx.value === legIdx) {
+    openCorridorIdx.value = null
+  }
+}
+
+async function handleInsertCorridorPlace(legIdx: number, candidate: CorridorPlaceCandidate) {
+  if (!activeDay.value) return
+  openCorridorIdx.value = null
+  const { detourMeters: _d, extraMin: _e, ...poi } = candidate
+  await store.insertCorridorPoi(activeDay.value.dayIndex, legIdx, poi)
+}
+
+function weatherBadgeText(w?: DayWeatherForecast): string {
+  if (!w) return ''
+  const icon = w.isRainy ? '🌧' : /云|阴/.test(w.dayWeather) ? '⛅' : '☀'
+  return `${icon} ${w.dayTemp ? `${w.dayTemp}°` : w.dayWeather}`
+}
+
+function goldenWindowClass(kind: GoldenWindowTag['kind']): string {
+  if (kind === 'sunset') return 'bg-orange-100/90 text-orange-800 border-orange-200'
+  if (kind === 'night') return 'bg-indigo-100/90 text-indigo-800 border-indigo-200'
+  if (kind === 'meal') return 'bg-amber-100/90 text-amber-800 border-amber-200'
+  return 'bg-emerald-100/90 text-emerald-800 border-emerald-200'
+}
+
+function goldenWindowIcon(kind: GoldenWindowTag['kind']): string {
+  if (kind === 'sunset') return '🌅'
+  if (kind === 'night') return '🌙'
+  if (kind === 'meal') return '🍜'
+  return '☀'
+}
 
 const activeDay = computed(() => store.currentDayPlan)
 const nodes = computed(() => store.activeDayNodes)
@@ -100,21 +183,64 @@ function adjustDuration(node: TimelineNode, delta: number) {
           >
             <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: dp.themeColor }" />
             <span>{{ dp.title }}</span>
+            <span
+              v-if="dp.weather"
+              class="text-[10px] px-1.5 py-0.2 rounded-full"
+              :class="store.effectiveTimelineDayIndex === dp.dayIndex
+                ? 'bg-white/15 text-white'
+                : (dp.weather.isRainy ? 'bg-sky-100 text-sky-800' : 'bg-white text-stone-600')"
+              :title="dp.weatherNote || `${dp.weather.date} ${dp.weather.dayWeather} ${dp.weather.nightTemp}~${dp.weather.dayTemp}°C`"
+            >
+              {{ weatherBadgeText(dp.weather) }}
+            </span>
             <span class="text-[10px] font-mono opacity-75">{{ dp.nodes.length }}站</span>
           </button>
         </div>
 
-        <div v-else class="flex items-center gap-2">
+        <div v-else class="flex items-center gap-2 flex-wrap">
           <span class="text-xs font-bold text-stone-900">
             {{ activeDay?.title || '今日行程轨道' }}
           </span>
+          <span
+            v-if="activeDay?.weather"
+            class="px-2 py-0.5 rounded-full text-[10px] font-medium"
+            :class="activeDay.weather.isRainy ? 'bg-sky-100 text-sky-800' : 'bg-amber-50 text-amber-800'"
+            :title="`${activeDay.weather.date} ${activeDay.weather.dayWeather} ${activeDay.weather.nightTemp}~${activeDay.weather.dayTemp}°C`"
+          >
+            {{ weatherBadgeText(activeDay.weather) }} {{ activeDay.weather.dayWeather }}
+          </span>
           <span class="text-[11px] text-stone-400">
-            拖拽调序 · 点击 🔒 锁定必去 · 调时长实时重算
+            拖拽调序 · 调时长实时重算
           </span>
         </div>
+
+        <span
+          v-if="activeDay?.weatherNote"
+          class="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-800 text-[10px] font-medium"
+        >
+          <span class="i-lucide-cloud-rain text-[11px]" />
+          {{ activeDay.weatherNote }}
+        </span>
       </div>
 
-      <div class="flex items-center gap-3 text-[11px] text-stone-500">
+      <div class="flex items-center gap-2.5 text-[11px] text-stone-500">
+        <!-- 省钱 / 均衡 / 省力 三策略切换 -->
+        <div class="flex items-center bg-stone-100 p-0.5 rounded-full">
+          <button
+            v-for="opt in STRATEGY_OPTIONS"
+            :key="opt.value"
+            type="button"
+            class="px-2 py-0.5 rounded-full text-[10px] font-medium cursor-pointer transition-all"
+            :class="store.transportStrategy === opt.value
+              ? 'bg-stone-900 text-white shadow-sm'
+              : 'text-stone-600 hover:text-stone-900'"
+            :title="opt.title"
+            @click="store.setTransportStrategy(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+
         <span
           class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-stone-100 text-stone-700 font-medium"
           title="当日各段打车（高德估价）与地铁票价合计"
@@ -140,6 +266,19 @@ function adjustDuration(node: TimelineNode, delta: number) {
           重排最优
         </button>
       </div>
+    </div>
+
+    <!-- 日照光影时空带（晨光 → 正午 → 黄金日落 → 蓝调夜景） -->
+    <div
+      v-if="nodes.length > 0"
+      class="flex items-center gap-2 text-[9px] text-stone-400 select-none"
+    >
+      <span>☀ 晨光</span>
+      <div
+        class="flex-1 h-1 rounded-full opacity-75"
+        style="background: linear-gradient(90deg, #FDE68A 0%, #93C5FD 34%, #FDBA74 68%, #6366F1 100%);"
+      />
+      <span>🌅 日落 / 🌙 夜景</span>
     </div>
 
     <!-- 横向真实比例胶片时间轴 -->
@@ -185,14 +324,16 @@ function adjustDuration(node: TimelineNode, delta: number) {
               <span
                 class="w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center text-white shrink-0"
                 :style="{
-                  backgroundColor: node.closedConflict
-                    ? '#DC2626'
-                    : node.poi.isPlanB
-                      ? '#7C3AED'
-                      : (store.dayPlans.length > 1 && activeDay ? activeDay.themeColor : node.clusterColor),
+                  backgroundColor: node.poi.isAnchor
+                    ? '#0F172A'
+                    : node.closedConflict
+                      ? '#DC2626'
+                      : node.poi.isPlanB
+                        ? '#7C3AED'
+                        : (store.dayPlans.length > 1 && activeDay ? activeDay.themeColor : node.clusterColor),
                 }"
               >
-                {{ idx + 1 }}
+                {{ node.poi.isAnchor === 'start' ? '起' : node.poi.isAnchor === 'end' ? '终' : idx + 1 }}
               </span>
               <span class="text-xs font-semibold text-stone-900 truncate">
                 {{ node.poi.name }}
@@ -274,6 +415,20 @@ function adjustDuration(node: TimelineNode, delta: number) {
           >
             ✦ {{ node.poi.planBReason }}
           </p>
+          <div
+            v-else-if="node.goldenWindow"
+            class="inline-flex items-center gap-1 self-start px-1.5 py-0.5 rounded-full border text-[9px] font-medium"
+            :class="goldenWindowClass(node.goldenWindow.kind)"
+          >
+            <span>{{ goldenWindowIcon(node.goldenWindow.kind) }}</span>
+            <span>{{ node.goldenWindow.label }}</span>
+          </div>
+          <div
+            v-else-if="node.poi.isAnchor"
+            class="inline-flex items-center gap-1 self-start px-1.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-[9px] font-medium"
+          >
+            <span>{{ node.poi.isAnchor === 'start' ? '📍 行程起点锚点' : '🏁 行程终点锚点' }}</span>
+          </div>
 
           <div class="flex items-center justify-between pt-1 border-t border-stone-200/70">
             <span class="text-[10px] text-stone-400 truncate">
@@ -303,11 +458,11 @@ function adjustDuration(node: TimelineNode, delta: number) {
           </div>
         </div>
 
-        <!-- 在途通勤真实比例连接胶囊 -->
+        <!-- 在途通勤真实比例连接胶囊 + 顺路走廊找吃喝 -->
         <div
           v-if="node.legToNext"
           :style="{ width: `${legWidthPx(node.legToNext.durationMin)}px`, minWidth: `${legWidthPx(node.legToNext.durationMin)}px` }"
-          class="flex flex-col items-center justify-center px-1 shrink-0"
+          class="flex flex-col items-center justify-center gap-1 px-1 shrink-0"
         >
           <div
             class="w-full rounded-xl border px-1.5 py-1.5 flex flex-col items-center justify-center gap-0.5 text-center"
@@ -328,6 +483,82 @@ function adjustDuration(node: TimelineNode, delta: number) {
               {{ node.legToNext.mode === 'drive' ? (node.legToNext.costSource === 'amap' ? `高德约¥${node.legToNext.costYuan}` : `约¥${node.legToNext.costYuan}`) : `¥${node.legToNext.costYuan}` }}
             </span>
           </div>
+
+          <PopoverRoot
+            :open="openCorridorIdx === idx"
+            @update:open="(v) => handleCorridorOpenChange(idx, v)"
+          >
+            <PopoverTrigger as-child>
+              <button
+                type="button"
+                class="px-1.5 py-0.5 rounded-full bg-white/90 hover:bg-stone-900 hover:text-white border border-stone-200/90 text-[9px] text-stone-500 font-medium inline-flex items-center gap-0.5 cursor-pointer transition-colors whitespace-nowrap"
+                title="在两站连线走廊内检索顺路高分餐厅或咖啡馆"
+              >
+                <span>+ 顺路吃喝</span>
+              </button>
+            </PopoverTrigger>
+            <PopoverPortal>
+              <PopoverContent
+                side="top"
+                :side-offset="8"
+                class="z-50 w-[276px] glass-panel rounded-2xl p-3 shadow-xl space-y-2.5"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[11px] font-bold text-stone-900">顺路走廊补位</span>
+                  <div class="flex items-center bg-stone-100 p-0.5 rounded-full">
+                    <button
+                      type="button"
+                      class="px-2 py-0.5 rounded-full text-[10px] font-medium cursor-pointer transition-all"
+                      :class="corridorKind === 'food' ? 'bg-stone-900 text-white' : 'text-stone-600'"
+                      @click="loadCorridorPlaces(idx, 'food')"
+                    >
+                      🍜 美食
+                    </button>
+                    <button
+                      type="button"
+                      class="px-2 py-0.5 rounded-full text-[10px] font-medium cursor-pointer transition-all"
+                      :class="corridorKind === 'cafe' ? 'bg-stone-900 text-white' : 'text-stone-600'"
+                      @click="loadCorridorPlaces(idx, 'cafe')"
+                    >
+                      ☕ 咖啡
+                    </button>
+                  </div>
+                </div>
+
+                <div v-if="corridorLoading" class="py-4 text-center text-[11px] text-stone-500">
+                  正在高德检索顺路 500m 内好店...
+                </div>
+
+                <div v-else-if="corridorCandidates.length > 0" class="space-y-1.5 max-h-52 overflow-y-auto">
+                  <div
+                    v-for="cand in corridorCandidates"
+                    :key="cand.id"
+                    class="rounded-xl p-2 bg-stone-50 hover:bg-white border border-stone-200/80 flex items-center justify-between gap-2 transition-colors"
+                  >
+                    <div class="min-w-0">
+                      <div class="text-[11px] font-semibold text-stone-900 truncate">{{ cand.name }}</div>
+                      <div class="text-[10px] text-stone-500 flex items-center gap-1.5 flex-wrap">
+                        <span v-if="cand.rating" class="text-amber-600 font-semibold">★{{ cand.rating }}</span>
+                        <span v-if="cand.cost">人均¥{{ cand.cost }}</span>
+                        <span class="text-emerald-700">仅多绕 +{{ cand.extraMin }}m</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="px-2 py-1 rounded-full bg-stone-900 hover:bg-stone-800 text-white text-[10px] font-medium shrink-0 cursor-pointer"
+                      @click="handleInsertCorridorPlace(idx, cand)"
+                    >
+                      + 插入
+                    </button>
+                  </div>
+                </div>
+
+                <div v-else class="py-3 text-center text-[11px] text-stone-400">
+                  附近暂无合适顺路推荐，可切换美食/咖啡重试
+                </div>
+              </PopoverContent>
+            </PopoverPortal>
+          </PopoverRoot>
         </div>
       </template>
     </div>

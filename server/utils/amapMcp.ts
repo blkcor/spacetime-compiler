@@ -1,11 +1,16 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type {
+  CorridorPlaceCandidate,
+  DayWeatherForecast,
   GeoPoint,
+  HotelCandidate,
+  HotelHubRecommendation,
   PoiCategory,
   PoiItem,
   SeverityLevel,
   TransportMode,
+  TransportStrategy,
   TravelLeg,
 } from '../../shared/types/itinerary'
 import { getAllKnownPois, getPlanBPoolForCity } from '../data/presets'
@@ -71,13 +76,28 @@ export function haversineMeters(a: GeoPoint, b: GeoPoint): number {
  * 真实路网通勤估算模型（无 Key 兜底 / 毫秒级确定性矩阵计算）
  * 考虑城市道路绕行系数（1.32）、跨区切换成本以及节奏偏好对步行上限的影响
  */
-export function estimateTravelLeg(from: PoiItem, to: PoiItem, pace = 50): TravelLeg {
+export function estimateTravelLeg(
+  from: PoiItem,
+  to: PoiItem,
+  pace = 50,
+  strategy: TransportStrategy = 'balanced',
+): TravelLeg {
   const straightMeters = haversineMeters(from.location, to.location)
   const roadMeters = Math.max(80, Math.round(straightMeters * 1.32))
   const crossDistrict = from.district !== to.district
 
   // 节奏越慢（pace 越大），可接受步行上限越短（紧凑打卡 1.8km，松弛慢游 0.75km）
-  const walkThresholdM = Math.round(1800 - (Math.min(100, Math.max(0, pace)) / 100) * 1050)
+  const baseWalkThresholdM = Math.round(1800 - (Math.min(100, Math.max(0, pace)) / 100) * 1050)
+  const walkThresholdM = strategy === 'comfort'
+    ? 550
+    : strategy === 'budget'
+      ? Math.max(1200, baseWalkThresholdM + 450)
+      : baseWalkThresholdM
+  const transitThresholdM = strategy === 'comfort'
+    ? 0
+    : strategy === 'budget'
+      ? 18000
+      : 5500
 
   let mode: TransportMode
   let durationMin: number
@@ -85,14 +105,14 @@ export function estimateTravelLeg(from: PoiItem, to: PoiItem, pace = 50): Travel
   if (roadMeters <= walkThresholdM) {
     mode = 'walk'
     durationMin = Math.max(3, Math.round(roadMeters / 75))
-  } else if (roadMeters <= 5500) {
+  } else if (roadMeters <= transitThresholdM) {
     mode = 'transit'
     durationMin = Math.max(10, Math.round(roadMeters / 330 + (crossDistrict ? 6 : 3)))
   } else {
     mode = 'drive'
     // 远距离跨区考虑城市干道/拥堵与上落客时间
     const avgMetersPerMin = roadMeters > 15000 ? 480 : 390
-    durationMin = Math.max(16, Math.round(roadMeters / avgMetersPerMin + (crossDistrict ? 10 : 5)))
+    durationMin = Math.max(14, Math.round(roadMeters / avgMetersPerMin + (crossDistrict ? 9 : 4)))
   }
 
   let severity: SeverityLevel = 'smooth'
@@ -741,4 +761,296 @@ export async function searchAroundPlanB(
 ): Promise<{ planB: PoiItem | null; source: 'amap_mcp' | 'local_dataset' }> {
   const map = await batchSearchAroundPlanB([anchor], city, excludeIds, requireIndoor, options)
   return map.get(anchor.id) ?? { planB: null, source: 'local_dataset' }
+}
+
+const WEATHER_CACHE_TTL_MS = 60 * 60 * 1000
+const weatherCache = new Map<string, { data: DayWeatherForecast[]; expiresAt: number }>()
+
+/**
+ * 拉取目标城市未来 3~4 天真实高德天气预报（60 分钟缓存，无 Key 时安全返回空数组）
+ */
+export async function fetchCityWeatherForecast(
+  city: string,
+  options?: AmapMcpOptions,
+): Promise<DayWeatherForecast[]> {
+  const normalizedCity = city.trim()
+  if (!normalizedCity) return []
+  const cacheKey = normalizedCity.toLowerCase()
+  const hit = weatherCache.get(cacheKey)
+  if (hit && Date.now() <= hit.expiresAt) {
+    return hit.data
+  }
+
+  const { webKey } = resolveOptions(options)
+  if (!webKey) return []
+
+  const cityQuery = /市$|特别行政区$|区$/.test(normalizedCity) ? normalizedCity : `${normalizedCity}市`
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 4000)
+
+  try {
+    await waitAmapQpsSlot(380)
+    const url = new URL('https://restapi.amap.com/v3/weather/weatherInfo')
+    url.searchParams.set('key', webKey)
+    url.searchParams.set('city', cityQuery)
+    url.searchParams.set('extensions', 'all')
+
+    const res = await fetch(url.toString(), { signal: controller.signal })
+    if (!res.ok) return []
+    const data = await res.json() as {
+      status?: string
+      forecasts?: Array<{
+        casts?: Array<{
+          date?: string
+          dayweather?: string
+          nightweather?: string
+          daytemp?: string
+          nighttemp?: string
+        }>
+      }>
+    }
+    const casts = data.forecasts?.[0]?.casts
+    if (data.status !== '1' || !Array.isArray(casts) || casts.length === 0) return []
+
+    const list: DayWeatherForecast[] = casts.map((c) => {
+      const dayWeather = String(c.dayweather || '晴')
+      const nightWeather = String(c.nightweather || dayWeather)
+      return {
+        date: String(c.date || ''),
+        dayWeather,
+        nightWeather,
+        dayTemp: String(c.daytemp || ''),
+        nightTemp: String(c.nighttemp || ''),
+        isRainy: /雨|雪|雷/.test(dayWeather),
+      }
+    })
+    weatherCache.set(cacheKey, { data: list, expiresAt: Date.now() + WEATHER_CACHE_TTL_MS })
+    return list
+  } catch {
+    return []
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * 顺路走廊找吃喝/歇脚：在两站连线中点 800m~1500m 范围内检索高分餐厅/咖啡馆
+ */
+export async function searchCorridorPlaces(
+  from: PoiItem,
+  to: PoiItem,
+  city: string,
+  kind: 'food' | 'cafe',
+  excludeIds: Set<string>,
+  options?: AmapMcpOptions,
+): Promise<{ candidates: CorridorPlaceCandidate[]; source: 'amap' | 'local' }> {
+  const mid: GeoPoint = {
+    lng: (from.location.lng + to.location.lng) / 2,
+    lat: (from.location.lat + to.location.lat) / 2,
+  }
+  const directDist = haversineMeters(from.location, to.location)
+  const radius = Math.min(1800, Math.max(800, Math.round(directDist * 0.45)))
+
+  const { webKey } = resolveOptions(options)
+  if (webKey) {
+    const searchCenters: Array<{ pt: GeoPoint; r: number }> = [
+      { pt: mid, r: radius },
+      { pt: to.location, r: Math.max(radius, 2200) },
+    ]
+    for (const target of searchCenters) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 4500)
+      try {
+        await waitAmapQpsSlot(380)
+        const url = new URL('https://restapi.amap.com/v3/place/around')
+        url.searchParams.set('key', webKey)
+        url.searchParams.set('location', `${target.pt.lng.toFixed(6)},${target.pt.lat.toFixed(6)}`)
+        url.searchParams.set('types', kind === 'cafe' ? '050500|050600' : '050100|050200|050300')
+        url.searchParams.set('radius', String(target.r))
+        url.searchParams.set('sortrule', 'weight')
+        url.searchParams.set('offset', '12')
+        url.searchParams.set('extensions', 'all')
+
+        const res = await fetch(url.toString(), { signal: controller.signal })
+        if (!res.ok) break
+        const data = await res.json() as { status?: string; info?: string; pois?: Record<string, unknown>[] }
+        if (data.status !== '1') {
+          // 港澳/境外配额限制或 Key 异常时直接跳出，交由上层兜底
+          break
+        }
+        const rawList = Array.isArray(data.pois) ? data.pois : []
+        const mapped: CorridorPlaceCandidate[] = []
+        for (const raw of rawList) {
+          const rawName = String(raw.name || '')
+          if (!rawName || /停车场|入口|出口|洗手间|地铁站|便利店/.test(rawName)) continue
+          const poi = mapRawAmapPoi(raw, city, rawName, 'amap_mcp')
+          if (!poi || excludeIds.has(poi.id)) continue
+          poi.category = kind === 'cafe' ? 'cafe' : 'food'
+          poi.indoor = true
+          poi.durationMin = kind === 'cafe' ? 40 : 60
+          const viaDist = haversineMeters(from.location, poi.location) + haversineMeters(poi.location, to.location)
+          const detourMeters = Math.max(0, viaDist - directDist)
+          const extraMin = Math.max(2, Math.round((detourMeters * 1.32) / 180))
+          mapped.push({
+            ...poi,
+            detourMeters,
+            extraMin,
+          })
+          if (mapped.length >= 5) break
+        }
+        if (mapped.length > 0) {
+          mapped.sort((a, b) => a.detourMeters - b.detourMeters)
+          return { candidates: mapped, source: 'amap' }
+        }
+      } catch {
+        break
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+  }
+
+  // 无 Key 或周边检索为空时的本地池兜底
+  const localPool = [...getAllKnownPois(city), ...getPlanBPoolForCity(city)]
+    .filter(p => !excludeIds.has(p.id) && (p.category === 'food' || p.category === 'cafe' || p.indoor))
+  const candidates: CorridorPlaceCandidate[] = localPool
+    .map((p) => {
+      const viaDist = haversineMeters(from.location, p.location) + haversineMeters(p.location, to.location)
+      const detourMeters = Math.max(0, viaDist - directDist)
+      return {
+        ...p,
+        detourMeters,
+        extraMin: Math.max(3, Math.round((detourMeters * 1.32) / 220)),
+      }
+    })
+    .sort((a, b) => a.detourMeters - b.detourMeters)
+    .slice(0, 4)
+
+  return { candidates, source: 'local' }
+}
+
+/**
+ * 空间重心反推「最优住店热区」：
+ * 1. 计算核心点位的几何重心（剔除极远郊点避免重心偏移）
+ * 2. 调用高德周边检索 1.5km 内高分酒店/商圈
+ * 3. 量化住在该热区相比住城市外围每天平均节省的通勤时间与打车费
+ */
+export async function recommendHotelHub(
+  pois: PoiItem[],
+  city: string,
+  strategy: TransportStrategy = 'balanced',
+  options?: AmapMcpOptions,
+): Promise<HotelHubRecommendation | null> {
+  if (pois.length === 0) return null
+
+  // 用中位数坐标抵抗远郊离群点拉偏重心
+  const lngs = pois.map(p => p.location.lng).sort((a, b) => a - b)
+  const lats = pois.map(p => p.location.lat).sort((a, b) => a - b)
+  const midIdx = Math.floor(pois.length / 2)
+  const medianCenter: GeoPoint = { lng: lngs[midIdx]!, lat: lats[midIdx]! }
+
+  // 仅保留距中位数 14km 内的主城核心点计算加权重心
+  const corePois = pois.filter(p => haversineMeters(p.location, medianCenter) <= 14_000)
+  const targetPois = corePois.length >= 2 ? corePois : pois
+
+  const center: GeoPoint = {
+    lng: Number((targetPois.reduce((s, p) => s + p.location.lng, 0) / targetPois.length).toFixed(6)),
+    lat: Number((targetPois.reduce((s, p) => s + p.location.lat, 0) / targetPois.length).toFixed(6)),
+  }
+
+  // 统计核心点最集中的行政区/商圈名
+  const districtCounts = new Map<string, number>()
+  for (const p of targetPois) {
+    districtCounts.set(p.district, (districtCounts.get(p.district) ?? 0) + 1)
+  }
+  const topDistrict = [...districtCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || `${city}市中心`
+
+  const dummyHubPoi: PoiItem = {
+    id: 'hub-center',
+    name: `${topDistrict}住店热区`,
+    city,
+    district: topDistrict,
+    address: topDistrict,
+    location: center,
+    category: 'business',
+    indoor: true,
+    openTime: '00:00',
+    closeTime: '23:59',
+    durationMin: 0,
+    tags: [],
+  }
+
+  const legs = targetPois.map(p => estimateTravelLeg(dummyHubPoi, p, 50, strategy))
+  const avgCommuteMin = Math.max(8, Math.round(legs.reduce((s, l) => s + l.durationMin, 0) / legs.length))
+  const avgHubCost = Math.round(legs.reduce((s, l) => s + (l.costYuan ?? 0), 0) / legs.length)
+
+  // 对比常见外围住宿（距重心约 9.5km 的通勤基线，含往返 2 趟）
+  const baselineCommuteMin = avgCommuteMin + 14
+  const estimatedDailySavedMin = Math.max(16, (baselineCommuteMin - avgCommuteMin) * 2)
+  const baselineTripCost = strategy === 'budget' ? 6 : 36
+  const estimatedDailySavedYuan = Math.max(10, (baselineTripCost - avgHubCost) * 2)
+
+  const hotels: HotelCandidate[] = []
+  let source: 'amap' | 'estimated' = 'estimated'
+  const { webKey } = resolveOptions(options)
+
+  if (webKey) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 4500)
+    try {
+      await waitAmapQpsSlot(380)
+      const url = new URL('https://restapi.amap.com/v3/place/around')
+      url.searchParams.set('key', webKey)
+      url.searchParams.set('location', `${center.lng},${center.lat}`)
+      url.searchParams.set('types', '100100|100102|100103|100104')
+      url.searchParams.set('radius', '1800')
+      url.searchParams.set('sortrule', 'weight')
+      url.searchParams.set('offset', '8')
+      url.searchParams.set('extensions', 'all')
+
+      const res = await fetch(url.toString(), { signal: controller.signal })
+      if (res.ok) {
+        const data = await res.json() as { status?: string; pois?: Record<string, unknown>[] }
+        const rawList = data.status === '1' && Array.isArray(data.pois) ? data.pois : []
+        for (const raw of rawList) {
+          const locStr = String(raw.location || '')
+          const [lngS, latS] = locStr.split(',')
+          const lng = Number(lngS)
+          const lat = Number(latS)
+          const name = String(raw.name || '')
+          if (!name || !Number.isFinite(lng) || !Number.isFinite(lat)) continue
+          const bizExt = (raw.biz_ext && typeof raw.biz_ext === 'object')
+            ? (raw.biz_ext as Record<string, unknown>)
+            : {}
+          hotels.push({
+            id: `hotel-${String(raw.id || hotels.length)}`,
+            name,
+            district: String(raw.business_area || raw.adname || topDistrict),
+            address: String(raw.address || topDistrict),
+            location: { lng, lat },
+            rating: cleanAmapString(raw.rating) ?? cleanAmapString(bizExt.rating),
+            cost: cleanAmapString(raw.cost) ?? cleanAmapString(bizExt.cost),
+            distanceMeters: haversineMeters(center, { lng, lat }),
+          })
+          if (hotels.length >= 3) break
+        }
+        if (hotels.length > 0) source = 'amap'
+      }
+    } catch {
+      // keep estimated hub center without failing
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  return {
+    center,
+    district: topDistrict,
+    radiusMeters: 1200,
+    avgCommuteMin,
+    estimatedDailySavedMin,
+    estimatedDailySavedYuan,
+    hotels,
+    source,
+  }
 }
