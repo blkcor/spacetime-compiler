@@ -412,27 +412,7 @@ const islandCount = computed(() => store.compiled?.islands.length ?? 0)
       <TimelineEditor @select-node="handleSelectNode" />
     </footer>
 
-    <!-- M4 手机端伴游副驾预览占位层（将在 M4 替换为完整 MobileCopilot.vue） -->
-    <div
-      v-if="store.deviceView === 'mobile'"
-      class="absolute inset-0 z-30 bg-night-950/80 backdrop-blur-md flex items-center justify-center p-6"
-    >
-      <div class="glass-panel rounded-3xl p-6 max-w-sm w-full text-center space-y-3 border-amap-cyan/40">
-        <div class="w-12 h-12 mx-auto rounded-2xl bg-amap-cyan/15 border border-amap-cyan/40 flex items-center justify-center text-amap-cyan">
-          <span class="i-lucide-smartphone text-2xl" />
-        </div>
-        <h3 class="text-base font-bold text-white">手机端「动态伴游副驾」</h3>
-        <p class="text-xs text-slate-300 leading-relaxed">
-          共享当前 Pinia 状态机（{{ store.city }} · {{ store.compiled?.nodes.length ?? 0 }} 站）。完整竖屏伴游卡片流与一键唤起高德导航将在 M4 实现。
-        </p>
-        <button
-          type="button"
-          class="btn-primary px-4 py-2 rounded-xl text-xs"
-          @click="store.deviceView = 'desktop'"
-        >
-          返回桌面端时空剪辑台
-        </button>
-      </div>
-    </div>
+    <!-- 手机端「动态伴游副驾」真机预览（与桌面端共享同一套 Pinia 状态机实时同步） -->
+    <MobileCopilot v-if="store.deviceView === 'mobile'" embedded-preview />
   </div>
 </template>

@@ -92,6 +92,7 @@ const MODE_LABELS: Record<string, string> = {
 export function useAmapMap(
   containerRef: Ref<HTMLElement | null>,
   onSelectNode?: (index: number) => void,
+  options?: { compact?: boolean },
 ) {
   const config = useRuntimeConfig()
   const engineMode = ref<'amap' | 'leaflet'>('leaflet')
@@ -350,11 +351,12 @@ export function useAmapMap(
     if (boundsCoords.length > 0 && sig !== lastFitSignature) {
       lastFitSignature = sig
       const bounds = L.latLngBounds(boundsCoords)
-      leafletMap.fitBounds(bounds, {
-        paddingTopLeft: [360, 100],
-        paddingBottomRight: [350, 230],
-        maxZoom: 14,
-      })
+      leafletMap.fitBounds(
+        bounds,
+        options?.compact
+          ? { padding: [28, 28], maxZoom: 14 }
+          : { paddingTopLeft: [360, 100], paddingBottomRight: [350, 230], maxZoom: 14 },
+      )
     }
   }
 
@@ -455,7 +457,12 @@ export function useAmapMap(
     const sig = `${compiled?.city ?? ''}:${compareMode}:${rawPois.map(p => p.id).join(',')}:${compiled?.nodes.map(n => n.poi.id).join(',') ?? ''}`
     if (amapOverlays.length > 0 && sig !== lastFitSignature) {
       lastFitSignature = sig
-      amapInstance.setFitView(amapOverlays, false, [100, 230, 360, 350], 14)
+      amapInstance.setFitView(
+        amapOverlays,
+        false,
+        options?.compact ? [28, 28, 28, 28] : [100, 230, 360, 350],
+        14,
+      )
     }
   }
 
