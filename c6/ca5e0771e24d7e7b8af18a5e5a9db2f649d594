@@ -1,0 +1,32 @@
+.env.example
+  h_fa29cf620cb303 1-17
+.gitignore
+  h_fa29cf620cb303 1-19
+app.vue
+  h_fa29cf620cb303 1-31
+assets/css/main.css
+  h_fa29cf620cb303 1-36
+docs/design.md
+  h_fa29cf620cb303 1-147
+nuxt.config.ts
+  h_fa29cf620cb303 1-33
+package.json
+  h_fa29cf620cb303 1-33
+pnpm-lock.yaml
+  h_fa29cf620cb303 1-8714
+tsconfig.json
+  h_fa29cf620cb303 1-3
+uno.config.ts
+  h_fa29cf620cb303 1-39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "c6ca5e0771e24d7e7b8af18a5e5a9db2f649d594",
+  "prompts": {},
+  "humans": {
+    "h_fa29cf620cb303": {
+      "author": "chenzilong <chenzilong@xiaohongshu.com>"
+    }
+  }
+}
