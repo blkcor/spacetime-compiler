@@ -44,6 +44,8 @@ export const useItineraryStore = defineStore('itinerary', () => {
   const affectedNodes = ref<AffectedNodeRecord[]>([])
   const insertedPlanBs = ref<PoiItem[]>([])
   const activeChaosType = ref<ChaosEvent['type'] | null>(null)
+  const parserSource = ref<ParseResult['parserSource']>('preset')
+  const amapSource = ref<ParseResult['amapSource']>('local_dataset')
 
   const loading = ref<boolean>(false)
   const errorMsg = ref<string>('')
@@ -102,6 +104,8 @@ export const useItineraryStore = defineStore('itinerary', () => {
     startTime.value = parsed.startTime
     pace.value = parsed.pace
     rawPois.value = parsed.pois
+    parserSource.value = parsed.parserSource
+    amapSource.value = parsed.amapSource
     includeIslandIds.value = []
     durationOverrides.value = {}
     resetChaosState()
@@ -233,6 +237,8 @@ export const useItineraryStore = defineStore('itinerary', () => {
     affectedNodes,
     insertedPlanBs,
     activeChaosType,
+    parserSource,
+    amapSource,
     loading,
     errorMsg,
     fetchPresets,

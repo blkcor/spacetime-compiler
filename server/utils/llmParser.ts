@@ -118,16 +118,17 @@ async function extractWithOpenAI(
   const apiKey = options?.openaiApiKey ?? process.env.NUXT_OPENAI_API_KEY ?? ''
   if (!apiKey) return null
 
-  const baseURL = options?.openaiBaseUrl ?? process.env.NUXT_OPENAI_BASE_URL ?? 'https://api.openai.com/v1'
-  const model = options?.openaiModel ?? process.env.NUXT_OPENAI_MODEL ?? 'gpt-4o-mini'
+  const baseURL = options?.openaiBaseUrl ?? process.env.NUXT_OPENAI_BASE_URL ?? 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+  const model = options?.openaiModel ?? process.env.NUXT_OPENAI_MODEL ?? 'qwen4-max'
 
   const client = new OpenAI({ apiKey, baseURL, timeout: 15_000 })
 
   const systemPrompt = [
     '你是“物理时空编译器”的意图解析器。请从用户的非结构化文案或截图中提取目标城市、出发时间、节奏偏好以及按原文顺序排列的候选地点列表。',
+    '如果用户仅给出模糊出行意图或目标城市而未列出具体景点（例如“我想去成都玩三天”“周末去西安逛逛”），请主动为该城市规划推荐 6~8 个真实、具体、高德地图可检索的代表性地点（尽量包含市区热门点与 1~2 个距离较远的特色景点，便于编译器展示微商圈聚类与空间孤岛剔除），严禁返回空数组。',
     '仅输出合法 JSON，不要包含 Markdown 代码块或多余说明，结构如下：',
-    '{"city":"上海","startTime":"09:30","pace":45,"candidates":[{"name":"武康大楼","mustVisit":true,"note":"街拍"}]}',
-    'pace 范围 0-100（0=特种兵打卡，50=均衡，100=松弛慢游）。',
+    '{"city":"成都","startTime":"09:30","pace":50,"candidates":[{"name":"宽窄巷子","mustVisit":false,"note":"特色街区"}]}',
+    '仅当用户原文明确要求“必去/必拍/必须”时才将 mustVisit 设为 true，其余一律设为 false。pace 范围 0-100（0=特种兵打卡，50=均衡，100=松弛慢游）。',
   ].join('\n')
 
   const userContent: OpenAI.Chat.Completions.ChatCompletionContentPart[] = []
@@ -152,9 +153,10 @@ async function extractWithOpenAI(
         { role: 'user', content: userContent },
       ],
     })
-    const content = resp.choices[0]?.message?.content
+    const content = resp.choices[0]?.message?.content?.trim()
     if (!content) return null
-    const parsed = JSON.parse(content) as Partial<ExtractedIntent>
+    const cleaned = content.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+    const parsed = JSON.parse(cleaned) as Partial<ExtractedIntent>
     if (!Array.isArray(parsed.candidates) || parsed.candidates.length === 0) return null
     return {
       city: parsed.city || req.cityHint || '上海',
@@ -242,7 +244,7 @@ export async function parseItineraryIntent(
     unmatchedNames: local.unmatchedNames,
     summary: local.pois.length > 0
       ? `本地规则引擎已识别 ${local.city} ${local.pois.length} 个地点（出发 ${local.startTime}）`
-      : '未在内置城市词库中匹配到已知地点，可配置高德/OpenAI Key 或选择内置魔鬼场景包体验',
+      : '未解析到具体地点（若刚修改 .env 请重启 pnpm dev 使大模型与高德 Key 生效，或直接输入具体景点/选择内置场景包）',
     parserSource: 'local_rules',
     amapSource: 'local_dataset',
   }

@@ -37,8 +37,9 @@ function buildMarkerHtml(options: {
   conflict?: boolean
   dimmed?: boolean
   island?: boolean
+  hideLabel?: boolean
 }) {
-  const { label, name, color, active, isPlanB, conflict, dimmed, island } = options
+  const { label, name, color, active, isPlanB, conflict, dimmed, island, hideLabel } = options
   const ringClass = conflict
     ? 'stc-marker-pulse-red'
     : active
@@ -63,14 +64,16 @@ function buildMarkerHtml(options: {
           ? '<span style="margin-left:4px;padding:0 4px;border-radius:4px;background:#64748B;color:#fff;font-size:9px;">置灰</span>'
           : ''
 
+  const labelChip = hideLabel
+    ? ''
+    : `<div style="padding:3px 8px;border-radius:8px;background:rgba(7,11,20,0.88);border:1px solid ${active ? color : 'rgba(255,255,255,0.14)'};color:${dimmed ? '#94a3b8' : '#f1f5f9'};font-size:11px;font-weight:600;backdrop-filter:blur(6px);box-shadow:0 4px 12px rgba(0,0,0,0.45);${dimmed ? 'text-decoration:line-through;' : ''}">${escapeHtml(name)}${badge}</div>`
+
   return `
     <div class="stc-marker-wrap ${ringClass}" style="display:flex;align-items:center;gap:6px;transform:translate(-14px,-14px);white-space:nowrap;${opacity}">
       <div style="width:28px;height:28px;border-radius:999px;background:${bg};border:2px solid #050810;box-shadow:0 0 14px ${bg}88;display:flex;align-items:center;justify-content:center;color:#050810;font-weight:800;font-size:12px;flex-shrink:0;">
         ${escapeHtml(label)}
       </div>
-      <div style="padding:3px 8px;border-radius:8px;background:rgba(7,11,20,0.88);border:1px solid ${active ? color : 'rgba(255,255,255,0.14)'};color:${dimmed ? '#94a3b8' : '#f1f5f9'};font-size:11px;font-weight:600;backdrop-filter:blur(6px);box-shadow:0 4px 12px rgba(0,0,0,0.45);${dimmed ? 'text-decoration:line-through;' : ''}">
-        ${escapeHtml(name)}${badge}
-      </div>
+      ${labelChip}
     </div>
   `
 }
@@ -335,6 +338,7 @@ export function useAmapMap(
             active: idx === activeNodeIndex,
             isPlanB: node.poi.isPlanB,
             conflict: node.closedConflict,
+            hideLabel: Boolean(options?.compact && idx !== activeNodeIndex),
           }),
           iconSize: [0, 0],
         })
@@ -445,6 +449,7 @@ export function useAmapMap(
             active: idx === activeNodeIndex,
             isPlanB: node.poi.isPlanB,
             conflict: node.closedConflict,
+            hideLabel: Boolean(options?.compact && idx !== activeNodeIndex),
           }),
           offset: new AMapNS.Pixel(0, 0),
           zIndex: idx === activeNodeIndex ? 200 : 100,

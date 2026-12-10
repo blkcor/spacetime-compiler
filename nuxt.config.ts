@@ -14,8 +14,8 @@ export default defineNuxtConfig({
     amapWebKey: process.env.NUXT_AMAP_WEB_KEY || '',
     amapMcpUrl: process.env.NUXT_AMAP_MCP_URL || 'https://mcp.amap.com/mcp',
     openaiApiKey: process.env.NUXT_OPENAI_API_KEY || '',
-    openaiBaseUrl: process.env.NUXT_OPENAI_BASE_URL || 'https://api.openai.com/v1',
-    openaiModel: process.env.NUXT_OPENAI_MODEL || 'gpt-4o-mini',
+    openaiBaseUrl: process.env.NUXT_OPENAI_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    openaiModel: process.env.NUXT_OPENAI_MODEL || 'qwen4-max',
     public: {
       amapJsKey: process.env.NUXT_PUBLIC_AMAP_JS_KEY || '',
       amapSecurityCode: process.env.NUXT_PUBLIC_AMAP_SECURITY_CODE || '',

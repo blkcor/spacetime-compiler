@@ -154,7 +154,7 @@ const islandCount = computed(() => store.compiled?.islands.length ?? 0)
         </div>
       </div>
 
-      <!-- 右侧：桌面端 / 手机端切换（M4 手机伴游预留） -->
+      <!-- 右侧：桌面端 / 手机端切换 -->
       <div class="pointer-events-auto glass-panel rounded-2xl p-1.5 flex items-center gap-1">
         <button
           type="button"
@@ -318,6 +318,11 @@ const islandCount = computed(() => store.compiled?.islands.length ?? 0)
             <p v-if="store.errorMsg" class="text-[11px] text-rose-300 bg-rose-500/12 border border-rose-500/30 rounded-lg px-2.5 py-1.5">
               {{ store.errorMsg }}
             </p>
+
+            <div class="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-white/6">
+              <span>解析：{{ store.parserSource === 'openai' ? '千问大模型' : store.parserSource === 'preset' ? '内置魔鬼场景' : '本地规则引擎' }}</span>
+              <span>对齐：{{ store.amapSource === 'amap_mcp' ? '高德 MCP' : '本地 GCJ-02 数据集' }}</span>
+            </div>
           </div>
         </div>
 
