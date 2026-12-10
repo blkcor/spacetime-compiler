@@ -1,0 +1,30 @@
+.env.example
+  h_fa29cf620cb303 14,16-17
+components/StudioDesktop.vue
+  h_fa29cf620cb303 157,321-325
+composables/useAmapMap.ts
+  h_fa29cf620cb303 40,42,67-70,76,341,452
+docs/design.md
+  h_fa29cf620cb303 147
+nuxt.config.ts
+  h_fa29cf620cb303 17-18
+server/api/status.get.ts
+  h_fa29cf620cb303 1-9
+server/utils/amapMcp.ts
+  h_fa29cf620cb303 87,90-91,93,116-120,132-139,154,162-204,215-216,221-222,227-228,231,237,246-259,261-265,303-304,308-327,332,335-339
+server/utils/llmParser.ts
+  h_fa29cf620cb303 121-122,128,130-131,156,158-159,247
+stores/itinerary.ts
+  h_fa29cf620cb303 47-48,107-108,240-241
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "31c1b6a9848edaa66c7962a307fa49cca41389d9",
+  "prompts": {},
+  "humans": {
+    "h_fa29cf620cb303": {
+      "author": "chenzilong <chenzilong@xiaohongshu.com>"
+    }
+  }
+}
