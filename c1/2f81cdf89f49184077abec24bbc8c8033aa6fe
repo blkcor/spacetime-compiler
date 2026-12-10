@@ -1,0 +1,28 @@
+app.vue
+  h_fa29cf620cb303 2-9,13
+assets/css/main.css
+  h_fa29cf620cb303 37-69
+components/ChaosControls.vue
+  h_fa29cf620cb303 1-124
+components/StudioDesktop.vue
+  h_fa29cf620cb303 1-438
+components/TimelineEditor.vue
+  h_fa29cf620cb303 1-258
+composables/useAmapMap.ts
+  h_fa29cf620cb303 1-484
+docs/design.md
+  h_fa29cf620cb303 145
+stores/itinerary.ts
+  h_fa29cf620cb303 126,139-149,152
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "c12f81cdf89f49184077abec24bbc8c8033aa6fe",
+  "prompts": {},
+  "humans": {
+    "h_fa29cf620cb303": {
+      "author": "chenzilong <chenzilong@xiaohongshu.com>"
+    }
+  }
+}
