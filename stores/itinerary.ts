@@ -123,6 +123,7 @@ export const useItineraryStore = defineStore('itinerary', () => {
         ? compiled.value.nodes.map(n => n.poi)
         : rawPois.value
 
+      const prevCompiled = compiled.value
       const result = await $fetch<CompileResult>('/api/compile', {
         method: 'POST',
         body: {
@@ -135,10 +136,20 @@ export const useItineraryStore = defineStore('itinerary', () => {
           includeIslandIds: includeIslandIds.value,
         },
       })
-      compiled.value = result
-      if (!preserveOrder) {
+      if (preserveOrder && prevCompiled) {
+        result.rawOrderIds = prevCompiled.rawOrderIds
+        result.rawLegs = prevCompiled.rawLegs
+        result.rawMetrics = prevCompiled.rawMetrics
+        result.islands = prevCompiled.islands
+        result.compiledMetrics.islandCount = prevCompiled.islands.length
+        result.savedTravelMin = Math.max(
+          0,
+          prevCompiled.rawMetrics.totalTravelMin - result.compiledMetrics.totalTravelMin,
+        )
+      } else {
         resetChaosState()
       }
+      compiled.value = result
       if (activeNodeIndex.value >= result.nodes.length) {
         activeNodeIndex.value = Math.max(0, result.nodes.length - 1)
       }
