@@ -1,0 +1,38 @@
+components/StudioDesktop.vue
+  h_fa29cf620cb303 52-54,188-189,203-204,305-320,460-475,1234-1324,1390-1461
+components/TimelineEditor.vue
+  h_fa29cf620cb303 2-10,20-94,186-195,200,204-211,213,216-223,226-243,271-283,327-333,336,418-431,461,465,486-561
+composables/useAmapMap.ts
+  h_fa29cf620cb303 6,20-21,138-147,377,587-594,629-650,673,872-879,913-931
+server/api/anchor-resolve.post.ts
+  h_fa29cf620cb303 1-46
+server/api/compile-stream.post.ts
+  h_fa29cf620cb303 2,86-90,97
+server/api/compile.post.ts
+  h_fa29cf620cb303 2,24-31,33,38-41
+server/api/corridor-places.post.ts
+  h_fa29cf620cb303 1-113
+server/api/hotel-hub.post.ts
+  h_fa29cf620cb303 1-79
+server/utils/amapMcp.ts
+  h_fa29cf620cb303 4-5,7-8,13,79-84,90-100,108,115,765-1056
+server/utils/compiler.ts
+  h_fa29cf620cb303 6,14,52-56,63,69-115,379,396,398-399,448,469,485-486,488-497,500,502-503,505-507,554,558,597,601-607,614-619,621-626,735-784,796-798,800-815,830,837-838,859-863
+shared/types/itinerary.ts
+  h_fa29cf620cb303 62-63,71,74-114,168-169,181-184,206-213,233-237
+stores/itinerary.ts
+  h_fa29cf620cb303 10-11,20,74-80,279-282,318-321,658-660,678-681,710-832,1130-1136,1191-1197
+tests/compiler.test.ts
+  h_fa29cf620cb303 205-249
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "7abb2226efc802cf6e2ac8454a8c0441c5ac7c15",
+  "prompts": {},
+  "humans": {
+    "h_fa29cf620cb303": {
+      "author": "chenzilong <chenzilong@xiaohongshu.com>"
+    }
+  }
+}
