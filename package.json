@@ -8,6 +8,7 @@
     "generate": "nuxt generate",
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
+    "test": "node --input-type=module -e \"import { registerHooks } from 'node:module'; import { existsSync } from 'node:fs'; import { fileURLToPath, pathToFileURL } from 'node:url'; import { resolve } from 'node:path'; registerHooks({ resolve(s, c, n) { if ((s.startsWith('./') || s.startsWith('../')) && c.parentURL) { const b = resolve(fileURLToPath(c.parentURL), '..', s); if (existsSync(b + '.ts')) return { url: pathToFileURL(b + '.ts').href, shortCircuit: true }; } return n(s, c); } }); await import('./tests/compiler.test.ts');\"",
     "typecheck": "nuxt typecheck"
   },
   "dependencies": {
