@@ -102,6 +102,19 @@ export function estimateTravelLeg(from: PoiItem, to: PoiItem, pace = 50): Travel
     severity = 'moderate'
   }
 
+  let costYuan = 0
+  if (mode === 'transit') {
+    if (roadMeters <= 6000) costYuan = 3
+    else if (roadMeters <= 12000) costYuan = 4
+    else if (roadMeters <= 22000) costYuan = 5
+    else if (roadMeters <= 32000) costYuan = 6
+    else costYuan = 7
+  } else if (mode === 'drive') {
+    // 城市快车/出租车参考计价：3km 起步 14 元 + 超里程 2.7 元/km + 时长费 0.4 元/min
+    const extraKm = Math.max(0, (roadMeters - 3000) / 1000)
+    costYuan = Math.max(14, Math.round(14 + extraKm * 2.7 + durationMin * 0.4))
+  }
+
   return {
     fromId: from.id,
     toId: to.id,
@@ -110,6 +123,8 @@ export function estimateTravelLeg(from: PoiItem, to: PoiItem, pace = 50): Travel
     mode,
     severity,
     crossDistrict,
+    costYuan,
+    costSource: 'estimated',
   }
 }
 
@@ -262,6 +277,32 @@ function parseOpenHours(rawPoi: Record<string, unknown>, category: PoiCategory):
   }
 }
 
+function cleanAmapString(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined
+  const trimmed = val.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+function extractAmapPhotos(rawPoi: Record<string, unknown>): string[] {
+  const rawPhotos = rawPoi.photos
+  if (!Array.isArray(rawPhotos)) return []
+  const urls: string[] = []
+  const seen = new Set<string>()
+  for (const item of rawPhotos) {
+    const urlStr = typeof item === 'string'
+      ? item
+      : (item && typeof item === 'object' ? cleanAmapString((item as Record<string, unknown>).url) : undefined)
+    if (!urlStr) continue
+    const normalized = urlStr.replace(/^http:\/\//i, 'https://')
+    if (!seen.has(normalized)) {
+      seen.add(normalized)
+      urls.push(normalized)
+    }
+    if (urls.length >= 6) break
+  }
+  return urls
+}
+
 function mapRawAmapPoi(rawPoi: Record<string, unknown>, city: string, fallbackName: string, source: 'amap_mcp' | 'plan_b'): PoiItem | null {
   const locStr = String(rawPoi.location ?? '')
   const [lngStr, latStr] = locStr.split(',')
@@ -274,6 +315,16 @@ function mapRawAmapPoi(rawPoi: Record<string, unknown>, city: string, fallbackNa
   const { category, indoor } = inferCategoryFromText(typeText)
   const { openTime, closeTime } = parseOpenHours(rawPoi, category)
   const district = String(rawPoi.business_area || rawPoi.adname || `${city}城区`)
+  const bizExt = (rawPoi.biz_ext && typeof rawPoi.biz_ext === 'object')
+    ? (rawPoi.biz_ext as Record<string, unknown>)
+    : {}
+  const rating = cleanAmapString(rawPoi.rating) ?? cleanAmapString(bizExt.rating)
+  const cost = cleanAmapString(rawPoi.cost) ?? cleanAmapString(bizExt.cost)
+  const openTimeDesc = cleanAmapString(rawPoi.opentime2)
+    ?? cleanAmapString(bizExt.opentime2)
+    ?? cleanAmapString(rawPoi.open_time)
+    ?? cleanAmapString(bizExt.open_time)
+  const photos = extractAmapPhotos(rawPoi)
 
   return {
     id: `amap-${String(rawPoi.id || `${lng.toFixed(4)}-${lat.toFixed(4)}`)}`,
@@ -288,7 +339,11 @@ function mapRawAmapPoi(rawPoi: Record<string, unknown>, city: string, fallbackNa
     closeTime,
     durationMin: category === 'culture' ? 75 : 60,
     tags: [category === 'culture' ? '艺术展' : '精选', indoor ? '室内' : '地标'],
-    note: rawPoi.rating ? `高德评分 ${String(rawPoi.rating)}` : undefined,
+    note: rating ? `高德评分 ${rating}` : undefined,
+    photos: photos.length > 0 ? photos : undefined,
+    rating,
+    cost,
+    openTimeDesc,
     source,
   }
 }
@@ -506,6 +561,50 @@ export async function searchPoiWithFallback(
     poi: first?.poi ?? null,
     source: first?.source ?? 'local_dataset',
   }
+}
+
+/**
+ * 仅拉取高德实景图、评分、人均与营业说明（供预设场景或按需详情卡片补全使用，命中缓存 0ms 返回）
+ */
+export async function fetchAmapPoiVisuals(
+  queryName: string,
+  city: string,
+  options?: AmapMcpOptions,
+): Promise<{
+  photos: string[]
+  rating?: string
+  cost?: string
+  openTimeDesc?: string
+  fromAmap: boolean
+}> {
+  const cached = getCachedPoi(city, queryName)
+  if (cached && cached.source === 'amap_mcp' && (cached.poi.photos?.length || cached.poi.rating)) {
+    return {
+      photos: cached.poi.photos ?? [],
+      rating: cached.poi.rating,
+      cost: cached.poi.cost,
+      openTimeDesc: cached.poi.openTimeDesc,
+      fromAmap: true,
+    }
+  }
+
+  const { webKey } = resolveOptions(options)
+  if (!webKey) {
+    return { photos: [], fromAmap: false }
+  }
+
+  const restPoi = await querySinglePoiViaRest(queryName, city, webKey)
+  if (restPoi) {
+    setCachedPoi(city, queryName, restPoi, 'amap_mcp')
+    return {
+      photos: restPoi.photos ?? [],
+      rating: restPoi.rating,
+      cost: restPoi.cost,
+      openTimeDesc: restPoi.openTimeDesc,
+      fromAmap: true,
+    }
+  }
+  return { photos: [], fromAmap: false }
 }
 
 function selectLocalPlanB(

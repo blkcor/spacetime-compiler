@@ -42,6 +42,8 @@ test('上海单日魔鬼场景：非暴力保留远郊点并输出空间诊断�
   })
   assert.equal(parked.nodes.length, 6, '用户主动暂存 2 个远郊点后主线应保留 6 个核心站点')
   assert.ok(parked.savedTravelMin >= 100, `暂存远郊点后应至少节省 100 分钟，实际节省 ${parked.savedTravelMin} 分钟`)
+  assert.ok(parked.compiledMetrics.totalTransportCostYuan >= 0, '应输出非负交通费用合计')
+  assert.ok(parked.savedTransportCostYuan > 0, `暂存远郊点后应显著节省交通费用，实际节省 ¥${parked.savedTransportCostYuan}`)
   assert.equal(parked.compiledMetrics.closedConflicts, 0, '核心 6 站不应存在闭馆冲突')
 
   // 3. 用户点“拆分为 2 天”后，远郊点自动独立到新一天

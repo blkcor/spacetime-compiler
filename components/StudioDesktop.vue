@@ -43,6 +43,9 @@ function selectDays(d: number) {
 const mapContainerRef = ref<HTMLElement | null>(null)
 const leftTab = ref<'feed' | 'islands' | 'history'>('feed')
 const leftPanelOpen = ref(true)
+const spotlightOpen = ref(false)
+const previewPlaying = ref(false)
+let previewTimer: ReturnType<typeof setInterval> | null = null
 const feedExpanded = ref(true)
 const presetsExpanded = ref(false)
 const refineExpanded = ref(true)
@@ -84,17 +87,89 @@ watch(
       feedExpanded.value = false
       presetsExpanded.value = false
       refineExpanded.value = true
+      spotlightOpen.value = true
+    }
+    if (!val) {
+      spotlightOpen.value = false
+      stopRoutePreview()
     }
   },
 )
 
+const activeSpotlightNode = computed(() => {
+  const nodes = store.activeDayNodes
+  if (nodes.length === 0) return null
+  return nodes[store.activeNodeIndex] ?? nodes[0] ?? null
+})
+
+function stopRoutePreview() {
+  previewPlaying.value = false
+  if (previewTimer) {
+    clearInterval(previewTimer)
+    previewTimer = null
+  }
+}
+
+function goToStop(nextIdx: number) {
+  const nodes = store.activeDayNodes
+  if (nodes.length === 0) return
+  const clamped = Math.max(0, Math.min(nodes.length - 1, nextIdx))
+  store.activeNodeIndex = clamped
+  spotlightOpen.value = true
+  const target = nodes[clamped]
+  if (target) {
+    focusOnPoi(target.poi)
+  }
+}
+
+function toggleRoutePreview() {
+  if (previewPlaying.value) {
+    stopRoutePreview()
+    return
+  }
+  const nodes = store.activeDayNodes
+  if (nodes.length === 0) return
+  if (store.compareMode !== 'compiled') {
+    store.compareMode = 'compiled'
+  }
+  if (store.days > 1 && store.activeDayIndex === 0) {
+    store.activeDayIndex = 1
+  }
+  spotlightOpen.value = true
+  previewPlaying.value = true
+  const current = store.activeDayNodes[store.activeNodeIndex] ?? store.activeDayNodes[0]
+  if (current) {
+    focusOnPoi(current.poi)
+  }
+  previewTimer = setInterval(() => {
+    const list = store.activeDayNodes
+    if (list.length === 0) {
+      stopRoutePreview()
+      return
+    }
+    if (store.activeNodeIndex < list.length - 1) {
+      goToStop(store.activeNodeIndex + 1)
+    } else if (store.days > 1 && store.effectiveTimelineDayIndex < store.days) {
+      store.activeDayIndex = store.effectiveTimelineDayIndex + 1
+      goToStop(0)
+    } else {
+      stopRoutePreview()
+    }
+  }, 4200)
+}
+
 const { mapReady, initMap, renderMap, focusOnPoi, destroyMap } = useAmapMap(
   mapContainerRef,
   (idx, dayIdx) => {
+    stopRoutePreview()
     if (typeof dayIdx === 'number' && store.days > 1) {
       store.activeDayIndex = dayIdx
     }
     store.activeNodeIndex = idx
+    spotlightOpen.value = true
+  },
+  {
+    onHydrateTaxiCosts: costs => store.applyAmapTaxiCosts(costs),
   },
 )
 
@@ -131,10 +206,13 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  stopRoutePreview()
   destroyMap()
 })
 
 function handleSelectNode(idx: number) {
+  stopRoutePreview()
+  spotlightOpen.value = true
   const node = store.activeDayNodes[idx]
   if (node) {
     focusOnPoi(node.poi)
@@ -237,6 +315,19 @@ const savedTravelLabel = computed(() => {
   return `少走 ${min} 分钟弯路`
 })
 
+const currentTransportCostYuan = computed(() => {
+  if (!store.compiled) return 0
+  if (store.compareMode === 'spiderweb') {
+    return store.compiled.rawMetrics.totalTransportCostYuan ?? 0
+  }
+  if (store.days > 1 && store.activeDayIndex > 0 && store.currentDayPlan) {
+    return store.currentDayPlan.metrics.totalTransportCostYuan ?? 0
+  }
+  return store.compiled.compiledMetrics.totalTransportCostYuan ?? 0
+})
+
+const savedTransportCostYuan = computed(() => store.compiled?.savedTransportCostYuan ?? 0)
+
 function formatHistoryTime(ts: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
   if (diffSec < 60) return '刚刚'
@@ -247,6 +338,17 @@ function formatHistoryTime(ts: number): string {
   const hh = String(d.getHours()).padStart(2, '0')
   const mi = String(d.getMinutes()).padStart(2, '0')
   return `${mm}-${dd} ${hh}:${mi}`
+}
+
+function handleToggleHistoryRecord(recordId: string) {
+  if (store.activeHistoryId === recordId) {
+    stopRoutePreview()
+    spotlightOpen.value = false
+    store.exitActiveItinerary()
+    feedExpanded.value = true
+    return
+  }
+  store.restoreFromHistory(recordId)
 }
 </script>
 
@@ -315,14 +417,49 @@ function formatHistoryTime(ts: number): string {
           </button>
         </div>
 
-        <!-- 人话收益摘要 -->
+        <!-- 实景预览快捷入口 -->
+        <button
+          v-if="store.compareMode === 'compiled' && activeSpotlightNode"
+          type="button"
+          class="px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-all inline-flex items-center gap-1"
+          :class="previewPlaying
+            ? 'bg-orange-600 text-white shadow-sm'
+            : spotlightOpen
+              ? 'bg-stone-900 text-white shadow-sm'
+              : 'bg-stone-100 text-stone-700 hover:bg-stone-200/80'"
+          :title="spotlightOpen ? '收起地点实景卡片' : '打开地点实景与口碑卡片'"
+          @click="spotlightOpen = !spotlightOpen; if (!spotlightOpen) stopRoutePreview()"
+        >
+          <span :class="previewPlaying ? 'i-lucide-pause' : 'i-lucide-images'" class="text-xs" />
+          <span>{{ previewPlaying ? '预览中' : '实景口碑' }}</span>
+        </button>
+
+        <!-- 人话收益摘要（耗时 + 交通费用） -->
         <div
           v-if="compiledMetrics"
-          class="hidden 2xl:flex items-center gap-2 pl-1 pr-2.5 text-xs"
+          class="hidden xl:flex items-center gap-2 pl-1 pr-2.5 text-xs"
         >
-          <span class="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+          <span class="hidden 2xl:inline-flex items-center gap-1 text-emerald-700 font-semibold">
             <span class="i-lucide-trending-down text-xs" />
             {{ savedTravelLabel }}
+          </span>
+          <span
+            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
+            :class="store.compareMode === 'spiderweb'
+              ? 'bg-rose-50 border border-rose-200 text-rose-700'
+              : 'bg-stone-100 text-stone-700'"
+            :title="store.compareMode === 'spiderweb'
+              ? '原始乱序路线的预估交通费用'
+              : (savedTransportCostYuan > 0 ? `比原始乱序路线少花约 ¥${savedTransportCostYuan} 交通费` : '当前路线预估交通费用（含高德打车与地铁票价）')"
+          >
+            <span class="i-lucide-wallet text-[11px] opacity-75" />
+            <span>{{ currentTransportCostYuan > 0 ? `交通约 ¥${currentTransportCostYuan}` : '步行 ¥0' }}</span>
+            <span
+              v-if="store.compareMode === 'compiled' && savedTransportCostYuan > 0"
+              class="text-emerald-700 font-semibold"
+            >
+              · 省¥{{ savedTransportCostYuan }}
+            </span>
           </span>
           <span
             v-if="compiledMetrics.closedConflicts > 0"
@@ -347,6 +484,27 @@ function formatHistoryTime(ts: number): string {
         <span class="i-lucide-smartphone text-sm text-stone-600" />
         <span>伴游副驾</span>
       </button>
+    </div>
+
+    <!-- 右侧地点实景与口碑视窗（高德风图片画廊 + 大家都在说 + 沿路线预览） -->
+    <div
+      v-if="store.compiled && store.compareMode === 'compiled' && spotlightOpen && activeSpotlightNode && !store.isStreaming"
+      class="pointer-events-none absolute top-16 right-4 z-20 hidden lg:block"
+    >
+      <div class="pointer-events-auto">
+        <PoiSpotlightCard
+          :node="activeSpotlightNode"
+          :node-index="store.activeNodeIndex"
+          :total-nodes="store.activeDayNodes.length"
+          :day-index="store.effectiveTimelineDayIndex"
+          :preview-playing="previewPlaying"
+          :compact-height="store.retainedOutliers.length > 0 && !store.isStreaming"
+          @close="spotlightOpen = false; stopRoutePreview()"
+          @prev="stopRoutePreview(); goToStop(store.activeNodeIndex - 1)"
+          @next="stopRoutePreview(); goToStop(store.activeNodeIndex + 1)"
+          @toggle-preview="toggleRoutePreview()"
+        />
+      </div>
     </div>
 
     <!-- 解析进度与结果浮卡（支持 📌 固定保留或随时重开） -->
@@ -464,29 +622,36 @@ function formatHistoryTime(ts: number): string {
                   {{ store.city }} · {{ store.days }}天
                 </span>
               </div>
-              <div class="flex items-center gap-1.5 text-[10px] text-stone-400">
-                <span>物理时空行程编译器</span>
-                <button
-                  v-if="store.compileLogs.length > 0 && !store.compileHudOpen"
-                  type="button"
-                  class="text-blue-600 hover:underline cursor-pointer inline-flex items-center gap-0.5"
-                  @click="store.openCompileHud()"
-                >
-                  · 查看日志
-                </button>
+              <div class="text-[10px] text-stone-400 truncate">
+                物理时空行程编译器
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            class="h-7 px-2.5 rounded-full bg-stone-100 hover:bg-stone-200/80 text-stone-600 hover:text-stone-900 flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors shrink-0"
-            title="收起规划台，浏览全屏地图"
-            @click="leftPanelOpen = false"
-          >
-            <span class="i-lucide-panel-left-close text-xs" />
-            <span>收起</span>
-          </button>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button
+              v-if="store.compileLogs.length > 0"
+              type="button"
+              class="h-7 px-2.5 rounded-full flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors"
+              :class="store.compileHudOpen
+                ? 'bg-stone-900 text-white'
+                : 'bg-stone-100 hover:bg-stone-200/80 text-stone-600 hover:text-stone-900'"
+              :title="store.compileHudOpen ? '收起编译日志' : '查看本次编译日志'"
+              @click="store.compileHudOpen ? store.closeCompileHud() : store.openCompileHud()"
+            >
+              <span class="i-lucide-scroll-text text-xs" />
+              <span>日志</span>
+            </button>
+            <button
+              type="button"
+              class="h-7 px-2.5 rounded-full bg-stone-100 hover:bg-stone-200/80 text-stone-600 hover:text-stone-900 flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors"
+              title="收起规划台，浏览全屏地图"
+              @click="leftPanelOpen = false"
+            >
+              <span class="i-lucide-panel-left-close text-xs" />
+              <span>收起</span>
+            </button>
+          </div>
         </div>
 
         <!-- 分段 Tab 导航 -->
@@ -1214,7 +1379,7 @@ function formatHistoryTime(ts: number): string {
               :class="store.activeHistoryId === rec.id
                 ? 'bg-stone-900 text-white border-stone-900'
                 : 'bg-stone-50 border-stone-200/80 hover:border-stone-400 text-stone-900'"
-              @click="store.restoreFromHistory(rec.id)"
+              @click="handleToggleHistoryRecord(rec.id)"
             >
               <div class="flex items-center justify-between gap-2">
                 <div class="flex items-center gap-1.5 min-w-0">
@@ -1265,8 +1430,16 @@ function formatHistoryTime(ts: number): string {
                 :class="store.activeHistoryId === rec.id ? 'text-stone-400' : 'text-stone-400'"
               >
                 <span>出发 {{ rec.startTime }} · 微调 {{ Math.max(0, rec.refineMessages.length - 1) }} 次</span>
-                <span :class="store.activeHistoryId === rec.id ? 'text-white font-medium' : 'text-stone-700 font-medium'">
-                  {{ store.activeHistoryId === rec.id ? '当前查看' : '恢复查看 →' }}
+                <button
+                  v-if="store.activeHistoryId === rec.id"
+                  type="button"
+                  class="px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-[10px] font-medium cursor-pointer transition-colors"
+                  @click.stop="handleToggleHistoryRecord(rec.id)"
+                >
+                  取消查看
+                </button>
+                <span v-else class="text-stone-700 font-medium">
+                  恢复查看 →
                 </span>
               </div>
             </div>

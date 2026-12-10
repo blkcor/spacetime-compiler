@@ -8,6 +8,7 @@ import type {
   CompileStreamEvent,
   DayPlan,
   ParseResult,
+  PoiInsightResponse,
   PoiItem,
   RecompileResult,
   RefineMessage,
@@ -117,6 +118,11 @@ export const useItineraryStore = defineStore('itinerary', () => {
   // 历史记录（本地持久化，支持一键恢复完整地图/轨道/对话/编译日志）
   const historyRecords = ref<HistoryRecord[]>([])
   const activeHistoryId = ref<string>('')
+
+  // 地点实景图与口碑印象缓存（按 poi.id 缓存）
+  const poiInsights = ref<Record<string, PoiInsightResponse>>({})
+  const poiInsightLoadingId = ref<string>('')
+  const inflightInsights = new Map<string, Promise<PoiInsightResponse | null>>()
 
   const dayPlans = computed<DayPlan[]>(() => compiled.value?.dayPlans ?? [])
 
@@ -238,6 +244,30 @@ export const useItineraryStore = defineStore('itinerary', () => {
       activeHistoryId.value = ''
     }
     persistHistoryToStorage()
+  }
+
+  function exitActiveItinerary() {
+    activeHistoryId.value = ''
+    activePresetId.value = ''
+    city.value = ''
+    days.value = 1
+    activeDayIndex.value = 1
+    activeNodeIndex.value = 0
+    rawInputText.value = ''
+    rawPois.value = []
+    compiled.value = null
+    mustVisitIds.value = []
+    parkedIslandIds.value = []
+    durationOverrides.value = {}
+    clarifyResult.value = null
+    compileLogs.value = []
+    refineMessages.value = []
+    compileHudOpen.value = false
+    compileStage.value = 'idle'
+    compileProgress.value = 0
+    compileStageMessage.value = ''
+    errorMsg.value = ''
+    resetChaosState()
   }
 
   function clearHistory() {
@@ -851,6 +881,90 @@ export const useItineraryStore = defineStore('itinerary', () => {
     }
   }
 
+  function hydratePoiVisualsInState(poiId: string, insight: PoiInsightResponse) {
+    const patchPoi = (p: PoiItem) => {
+      if (p.id !== poiId) return
+      if (insight.photos.length > 0) p.photos = insight.photos
+      if (insight.rating) p.rating = insight.rating
+      if (insight.cost) p.cost = insight.cost
+      if (insight.openTimeDesc) p.openTimeDesc = insight.openTimeDesc
+    }
+    rawPois.value.forEach(patchPoi)
+    if (compiled.value) {
+      compiled.value.nodes.forEach(n => patchPoi(n.poi))
+      compiled.value.dayPlans.forEach(dp => dp.nodes.forEach(n => patchPoi(n.poi)))
+    }
+  }
+
+  async function fetchPoiInsight(node: TimelineNode): Promise<PoiInsightResponse | null> {
+    const poiId = node.poi.id
+    const cached = poiInsights.value[poiId]
+    if (cached) return cached
+
+    const existing = inflightInsights.get(poiId)
+    if (existing) return existing
+
+    poiInsightLoadingId.value = poiId
+    const promise = $fetch<PoiInsightResponse>('/api/poi-insight', {
+      method: 'POST',
+      body: {
+        poi: node.poi,
+        arrivalText: node.arrivalText,
+      },
+    })
+      .then((res) => {
+        poiInsights.value = { ...poiInsights.value, [poiId]: res }
+        hydratePoiVisualsInState(poiId, res)
+        return res
+      })
+      .catch(() => null)
+      .finally(() => {
+        inflightInsights.delete(poiId)
+        if (poiInsightLoadingId.value === poiId) {
+          poiInsightLoadingId.value = ''
+        }
+      })
+
+    inflightInsights.set(poiId, promise)
+    return promise
+  }
+
+  /** 将高德真实打车估价（taxi_cost）无缝回填到对应路段，并重算单日与总交通费 */
+  function applyAmapTaxiCosts(costsByEdgeId: Record<string, number>) {
+    if (!compiled.value) return
+    let changed = false
+
+    const patchNodes = (list: TimelineNode[]) => {
+      for (const n of list) {
+        if (!n.legToNext || n.legToNext.mode !== 'drive') continue
+        const edgeId = `${n.legToNext.fromId}->${n.legToNext.toId}`
+        const realCost = costsByEdgeId[edgeId]
+        if (typeof realCost === 'number' && realCost > 0 && (n.legToNext.costYuan !== realCost || n.legToNext.costSource !== 'amap')) {
+          n.legToNext.costYuan = realCost
+          n.legToNext.costSource = 'amap'
+          changed = true
+        }
+      }
+    }
+
+    for (const dp of compiled.value.dayPlans) {
+      patchNodes(dp.nodes)
+      dp.metrics.totalTransportCostYuan = dp.nodes.reduce((s, n) => s + (n.legToNext?.costYuan ?? 0), 0)
+    }
+    patchNodes(compiled.value.nodes)
+
+    if (changed) {
+      compiled.value.compiledMetrics.totalTransportCostYuan = compiled.value.dayPlans.reduce(
+        (s, dp) => s + (dp.metrics.totalTransportCostYuan ?? 0),
+        0,
+      )
+      compiled.value.savedTransportCostYuan = Math.max(
+        0,
+        (compiled.value.rawMetrics.totalTransportCostYuan ?? 0) - compiled.value.compiledMetrics.totalTransportCostYuan,
+      )
+    }
+  }
+
   return {
     presets,
     activePresetId,
@@ -897,10 +1011,15 @@ export const useItineraryStore = defineStore('itinerary', () => {
     refining,
     historyRecords,
     activeHistoryId,
+    poiInsights,
+    poiInsightLoadingId,
+    fetchPoiInsight,
+    applyAmapTaxiCosts,
     fetchPresets,
     loadPreset,
     loadHistoryFromStorage,
     restoreFromHistory,
+    exitActiveItinerary,
     deleteHistoryRecord,
     clearHistory,
     requestClarify,

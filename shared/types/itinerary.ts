@@ -13,6 +13,25 @@ export type PoiCategory =
   | 'business'
   | 'nightlife'
 
+export interface PoiReviewHighlight {
+  author: string
+  tag: string
+  text: string
+  tone?: 'praise' | 'tip'
+}
+
+export interface PoiInsightResponse {
+  poiId: string
+  photos: string[]
+  rating?: string
+  cost?: string
+  openTimeDesc?: string
+  atmosphere: string
+  timeSlotTip: string
+  reviews: PoiReviewHighlight[]
+  source: 'amap_llm' | 'amap_local' | 'local'
+}
+
 export interface PoiItem {
   id: string
   name: string
@@ -32,6 +51,14 @@ export interface PoiItem {
   mustVisit?: boolean
   note?: string
   aliases?: string[]
+  /** 高德实景图片 URL 列表 */
+  photos?: string[]
+  /** 高德评分（如 "4.8"） */
+  rating?: string
+  /** 人均消费（如 "68"） */
+  cost?: string
+  /** 营业时间详细说明 */
+  openTimeDesc?: string
   source?: 'preset' | 'amap_mcp' | 'llm_fallback' | 'plan_b'
   isPlanB?: boolean
   replacesPoiId?: string
@@ -49,6 +76,10 @@ export interface TravelLeg {
   mode: TransportMode
   severity: SeverityLevel
   crossDistrict: boolean
+  /** 预估交通费用（人民币元）：步行 0，地铁按阶梯票价，打车优先使用高德 taxi_cost */
+  costYuan?: number
+  /** 费用来源：amap=高德真实打车估价，estimated=本地路网计价模型 */
+  costSource?: 'amap' | 'estimated'
 }
 
 export interface MicroCluster {
@@ -106,6 +137,7 @@ export interface DayPlan {
 export interface RouteMetrics {
   totalTravelMin: number
   totalDistanceKm: number
+  totalTransportCostYuan: number
   crossDistrictJumps: number
   closedConflicts: number
   activeStopCount: number
@@ -145,6 +177,7 @@ export interface CompileResult {
   rawMetrics: RouteMetrics
   compiledMetrics: RouteMetrics
   savedTravelMin: number
+  savedTransportCostYuan: number
   clusters: MicroCluster[]
   /** 按天拆分的编译结果（单日时长度为 1，多日时长度为实际天数） */
   dayPlans: DayPlan[]

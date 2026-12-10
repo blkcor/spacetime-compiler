@@ -11,6 +11,9 @@ const dragOverIndex = ref<number | null>(null)
 
 const activeDay = computed(() => store.currentDayPlan)
 const nodes = computed(() => store.activeDayNodes)
+const activeDayTransportCost = computed(() =>
+  nodes.value.reduce((sum, n) => sum + (n.legToNext?.costYuan ?? 0), 0),
+)
 
 function nodeWidthPx(node: TimelineNode): number {
   return Math.max(168, Math.min(320, Math.round(node.durationMin * 2.15)))
@@ -112,6 +115,13 @@ function adjustDuration(node: TimelineNode, delta: number) {
       </div>
 
       <div class="flex items-center gap-3 text-[11px] text-stone-500">
+        <span
+          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-stone-100 text-stone-700 font-medium"
+          title="当日各段打车（高德估价）与地铁票价合计"
+        >
+          <span class="i-lucide-wallet text-[11px] text-stone-500" />
+          <span>{{ activeDayTransportCost > 0 ? `今日交通约 ¥${activeDayTransportCost}` : '今日步行 ¥0' }}</span>
+        </span>
         <span class="hidden md:inline-flex items-center gap-1">
           <span class="w-2 h-2 rounded-full bg-emerald-600" />顺路
         </span>
@@ -302,13 +312,20 @@ function adjustDuration(node: TimelineNode, delta: number) {
           <div
             class="w-full rounded-xl border px-1.5 py-1.5 flex flex-col items-center justify-center gap-0.5 text-center"
             :class="severityClasses(node.legToNext.severity)"
+            :title="node.legToNext.costSource === 'amap' ? '高德打车实时估价' : '路网交通参考估价'"
           >
             <div class="flex items-center gap-1 text-[11px] font-bold font-mono">
               <span :class="modeIcon(node.legToNext.mode)" class="text-xs" />
               <span>{{ node.legToNext.durationMin }}m</span>
             </div>
-            <span class="text-[9px] opacity-80 whitespace-nowrap">
+            <span class="text-[9px] opacity-85 whitespace-nowrap">
               {{ modeLabel(node.legToNext.mode) }} · {{ (node.legToNext.distanceMeters / 1000).toFixed(1) }}km
+            </span>
+            <span
+              v-if="node.legToNext.costYuan && node.legToNext.costYuan > 0"
+              class="text-[9px] font-mono font-semibold whitespace-nowrap"
+            >
+              {{ node.legToNext.mode === 'drive' ? (node.legToNext.costSource === 'amap' ? `高德约¥${node.legToNext.costYuan}` : `约¥${node.legToNext.costYuan}`) : `¥${node.legToNext.costYuan}` }}
             </span>
           </div>
         </div>

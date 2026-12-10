@@ -19,7 +19,10 @@ const { mapReady, initMap, renderMap, focusOnPoi, destroyMap } = useAmapMap(
     }
     store.activeNodeIndex = idx
   },
-  { compact: true },
+  {
+    compact: true,
+    onHydrateTaxiCosts: costs => store.applyAmapTaxiCosts(costs),
+  },
 )
 
 function syncMiniMap() {
@@ -449,6 +452,12 @@ function modeIcon(mode: TransportMode): string {
               <span>{{ modeText(node.legToNext.mode) }}</span>
               <span class="font-mono font-bold">{{ node.legToNext.durationMin }} 分钟</span>
               <span class="opacity-75">· {{ (node.legToNext.distanceMeters / 1000).toFixed(1) }}km</span>
+              <span
+                v-if="node.legToNext.costYuan && node.legToNext.costYuan > 0"
+                class="font-mono font-semibold"
+              >
+                · {{ node.legToNext.mode === 'drive' ? `约¥${node.legToNext.costYuan}` : `¥${node.legToNext.costYuan}` }}
+              </span>
             </div>
           </div>
         </template>

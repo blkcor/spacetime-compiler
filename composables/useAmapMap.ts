@@ -46,6 +46,8 @@ function buildMarkerHtml(options: {
   hideLabel?: boolean
   hoverOnlyLabel?: boolean
   streaming?: boolean
+  photoUrl?: string
+  rating?: string
 }) {
   const {
     label,
@@ -61,6 +63,8 @@ function buildMarkerHtml(options: {
     hideLabel,
     hoverOnlyLabel,
     streaming,
+    photoUrl,
+    rating,
   } = options
 
   const ringClass = conflict
@@ -92,9 +96,17 @@ function buildMarkerHtml(options: {
               : ''
 
   const labelVisibilityClass = hoverOnlyLabel && !active ? 'stc-marker-label-hover' : ''
+  const thumbSize = active ? 26 : 20
+  const thumbHtml = photoUrl && !dimmed
+    ? `<img src="${escapeHtml(photoUrl)}" referrerpolicy="no-referrer" alt="" onerror="this.style.display='none'" style="width:${thumbSize}px;height:${thumbSize}px;border-radius:6px;object-fit:cover;flex-shrink:0;border:1px solid rgba(24,24,27,0.08);" />`
+    : ''
+  const ratingHtml = active && rating && !dimmed
+    ? `<span style="margin-left:4px;color:#D97706;font-size:10px;font-weight:700;">★${escapeHtml(rating)}</span>`
+    : ''
+  const chipPad = photoUrl && !dimmed ? '3px 9px 3px 4px' : '4px 9px'
   const labelChip = hideLabel
     ? ''
-    : `<div class="${labelVisibilityClass}" style="padding:4px 9px;border-radius:999px;background:rgba(255,255,255,0.96);border:1px solid ${active || streaming ? color : 'rgba(24,24,27,0.12)'};color:${dimmed ? '#71717A' : '#18181B'};font-size:11px;font-weight:600;box-shadow:0 4px 14px -2px rgba(15,23,42,0.16);${dimmed && !island ? 'text-decoration:line-through;' : ''}">${escapeHtml(name)}${badge}</div>`
+    : `<div class="${labelVisibilityClass}" style="display:flex;align-items:center;gap:6px;padding:${chipPad};border-radius:999px;background:rgba(255,255,255,0.97);border:1px solid ${active || streaming ? color : 'rgba(24,24,27,0.12)'};color:${dimmed ? '#71717A' : '#18181B'};font-size:11px;font-weight:600;box-shadow:0 4px 14px -2px rgba(15,23,42,0.16);${dimmed && !island ? 'text-decoration:line-through;' : ''}">${thumbHtml}<span>${escapeHtml(name)}</span>${ratingHtml}${badge}</div>`
 
   const fontSize = label.length > 2 ? '10px' : '11px'
   const pillWidth = label.length > 2 ? '34px' : '28px'
@@ -155,7 +167,10 @@ const MODE_LABELS: Record<string, string> = {
 export function useAmapMap(
   containerRef: Ref<HTMLElement | null>,
   onSelectNode?: (index: number, dayIndex?: number) => void,
-  options?: { compact?: boolean },
+  options?: {
+    compact?: boolean
+    onHydrateTaxiCosts?: (costsByEdgeId: Record<string, number>) => void
+  },
 ) {
   const config = useRuntimeConfig()
   const engineMode = ref<'amap' | 'leaflet'>('leaflet')
@@ -172,8 +187,9 @@ export function useAmapMap(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let amapOverlays: any[] = []
 
-  // 客户端真实道路折线缓存（异步拉取高德道路轨迹，0ms 阻塞编译）
+  // 客户端真实道路折线与高德打车费缓存（异步拉取高德道路轨迹，0ms 阻塞编译）
   const roadPathCache = new Map<string, [number, number][]>()
+  const taxiCostCache = new Map<string, number>()
   const pendingSegKeys = new Set<string>()
   let lastPayload: MapRenderPayload | null = null
   let lastFitSignature = ''
@@ -242,26 +258,39 @@ export function useAmapMap(
       ? payload.compiled.dayPlans
       : payload.compiled.dayPlans.filter(dp => dp.dayIndex === (payload.activeDayIndex || 1))
 
-    const missing: Array<{ key: string; from: GeoPoint; to: GeoPoint; mode: TransportMode }> = []
+    const missing: Array<{ key: string; edgeId: string; from: GeoPoint; to: GeoPoint; mode: TransportMode }> = []
+    const cachedEdgeCosts: Record<string, number> = {}
     for (const plan of targetPlans) {
       for (let i = 0; i < plan.nodes.length - 1; i++) {
         const curr = plan.nodes[i]!
         const next = plan.nodes[i + 1]!
         const mode: TransportMode = curr.legToNext?.mode ?? 'drive'
         const key = segKey(curr.poi.location, next.poi.location, mode)
+        const edgeId = `${curr.poi.id}->${next.poi.id}`
+        const cachedCost = taxiCostCache.get(key)
+        if (typeof cachedCost === 'number' && curr.legToNext && curr.legToNext.costSource !== 'amap') {
+          cachedEdgeCosts[edgeId] = cachedCost
+        }
         if (!roadPathCache.has(key) && !pendingSegKeys.has(key)) {
           pendingSegKeys.add(key)
-          missing.push({ key, from: curr.poi.location, to: next.poi.location, mode })
+          missing.push({ key, edgeId, from: curr.poi.location, to: next.poi.location, mode })
         }
       }
+    }
+
+    if (Object.keys(cachedEdgeCosts).length > 0) {
+      options?.onHydrateTaxiCosts?.(cachedEdgeCosts)
     }
 
     if (missing.length === 0) return
 
     try {
-      const res = await $fetch<{ paths: Record<string, [number, number][]> }>('/api/route-geometry', {
+      const res = await $fetch<{
+        paths: Record<string, [number, number][]>
+        taxiCosts?: Record<string, number>
+      }>('/api/route-geometry', {
         method: 'POST',
-        body: { segments: missing },
+        body: { segments: missing.map(({ key, from, to, mode }) => ({ key, from, to, mode })) },
       })
       let updated = false
       for (const [k, path] of Object.entries(res.paths || {})) {
@@ -269,6 +298,17 @@ export function useAmapMap(
           roadPathCache.set(k, path)
           updated = true
         }
+      }
+      const hydratedCosts: Record<string, number> = {}
+      for (const m of missing) {
+        const cost = res.taxiCosts?.[m.key]
+        if (typeof cost === 'number' && cost > 0) {
+          taxiCostCache.set(m.key, cost)
+          hydratedCosts[m.edgeId] = cost
+        }
+      }
+      if (Object.keys(hydratedCosts).length > 0) {
+        options?.onHydrateTaxiCosts?.(hydratedCosts)
       }
       if (updated && lastPayload && mapReady.value) {
         drawCurrent(lastPayload)
@@ -517,9 +557,10 @@ export function useAmapMap(
 
           if (leg && leg.distanceMeters >= 650 && !options?.compact && !isOverview) {
             const [midLng, midLat] = getPathMidpointLngLat(pathLngLat)
+            const costSuffix = leg.costYuan && leg.costYuan > 0 ? ` · ¥${leg.costYuan}` : ''
             const badgeIcon = L.divIcon({
               className: 'stc-leaflet-div-icon',
-              html: buildLegBadgeHtml(`${leg.durationMin}m ${MODE_LABELS[leg.mode] || ''}`, color),
+              html: buildLegBadgeHtml(`${leg.durationMin}m ${MODE_LABELS[leg.mode] || ''}${costSuffix}`, color),
               iconSize: [0, 0],
             })
             L.marker([midLat, midLng], { icon: badgeIcon, interactive: false }).addTo(leafletLayerGroup)
@@ -554,6 +595,8 @@ export function useAmapMap(
               mustVisit: node.poi.mustVisit,
               hideLabel: Boolean(options?.compact && !isCurrentActive),
               hoverOnlyLabel: shouldHoverOnly,
+              photoUrl: !options?.compact ? node.poi.photos?.[0] : undefined,
+              rating: node.poi.rating,
             }),
             iconSize: [0, 0],
           })
@@ -771,9 +814,10 @@ export function useAmapMap(
 
           if (leg && leg.distanceMeters >= 650 && !options?.compact && !isOverview) {
             const [midLng, midLat] = getPathMidpointLngLat(path)
+            const costSuffix = leg.costYuan && leg.costYuan > 0 ? ` · ¥${leg.costYuan}` : ''
             addOverlay(new AMapNS.Marker({
               position: [midLng, midLat],
-              content: buildLegBadgeHtml(`${leg.durationMin}m ${MODE_LABELS[leg.mode] || ''}`, color),
+              content: buildLegBadgeHtml(`${leg.durationMin}m ${MODE_LABELS[leg.mode] || ''}${costSuffix}`, color),
               offset: new AMapNS.Pixel(0, 0),
               zIndex: 80,
               clickable: false,
@@ -807,6 +851,8 @@ export function useAmapMap(
               mustVisit: node.poi.mustVisit,
               hideLabel: Boolean(options?.compact && !isCurrentActive),
               hoverOnlyLabel: shouldHoverOnly,
+              photoUrl: !options?.compact ? node.poi.photos?.[0] : undefined,
+              rating: node.poi.rating,
             }),
             offset: new AMapNS.Pixel(0, 0),
             zIndex: isCurrentActive ? 260 : 100 + plan.dayIndex * 10,

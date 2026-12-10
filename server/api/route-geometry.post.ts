@@ -11,7 +11,7 @@ interface RouteGeometryBody {
   segments: RouteSegmentInput[]
 }
 
-const POLYLINE_CACHE = new Map<string, { path: [number, number][]; expiresAt: number }>()
+const POLYLINE_CACHE = new Map<string, { path: [number, number][]; taxiCostYuan?: number; expiresAt: number }>()
 const CACHE_TTL_MS = 60 * 60 * 1000
 
 function parseAmapPolylineStr(polyline: string): [number, number][] {
@@ -43,11 +43,11 @@ function downsamplePath(pts: [number, number][], maxPoints = 90): [number, numbe
 async function fetchSingleRoadPolyline(
   seg: RouteSegmentInput,
   webKey: string,
-): Promise<[number, number][] | null> {
+): Promise<{ path: [number, number][]; taxiCostYuan?: number } | null> {
   const cacheKey = `${seg.mode}:${seg.from.lng.toFixed(4)},${seg.from.lat.toFixed(4)}->${seg.to.lng.toFixed(4)},${seg.to.lat.toFixed(4)}`
   const cached = POLYLINE_CACHE.get(cacheKey)
   if (cached && Date.now() < cached.expiresAt) {
-    return cached.path
+    return { path: cached.path, taxiCostYuan: cached.taxiCostYuan }
   }
 
   const endpoint = seg.mode === 'walk'
@@ -60,7 +60,7 @@ async function fetchSingleRoadPolyline(
   url.searchParams.set('destination', `${seg.to.lng},${seg.to.lat}`)
   if (seg.mode !== 'walk') {
     url.searchParams.set('strategy', '0')
-    url.searchParams.set('extensions', 'base')
+    url.searchParams.set('extensions', 'all')
   }
 
   const controller = new AbortController()
@@ -72,6 +72,7 @@ async function fetchSingleRoadPolyline(
     const data = await res.json() as {
       status?: string
       route?: {
+        taxi_cost?: string | number
         paths?: Array<{
           steps?: Array<{ polyline?: string }>
         }>
@@ -95,8 +96,12 @@ async function fetchSingleRoadPolyline(
 
     if (fullPath.length < 2) return null
     const compact = downsamplePath(fullPath, 90)
-    POLYLINE_CACHE.set(cacheKey, { path: compact, expiresAt: Date.now() + CACHE_TTL_MS })
-    return compact
+    const rawTaxiCost = Number(data.route?.taxi_cost)
+    const taxiCostYuan = seg.mode === 'drive' && Number.isFinite(rawTaxiCost) && rawTaxiCost > 0
+      ? Math.round(rawTaxiCost)
+      : undefined
+    POLYLINE_CACHE.set(cacheKey, { path: compact, taxiCostYuan, expiresAt: Date.now() + CACHE_TTL_MS })
+    return { path: compact, taxiCostYuan }
   } catch {
     return null
   } finally {
@@ -107,19 +112,26 @@ async function fetchSingleRoadPolyline(
 export default defineEventHandler(async (event) => {
   const body = await readBody<RouteGeometryBody>(event)
   if (!body || !Array.isArray(body.segments) || body.segments.length === 0) {
-    return { paths: {} as Record<string, [number, number][]> }
+    return {
+      paths: {} as Record<string, [number, number][]>,
+      taxiCosts: {} as Record<string, number>,
+    }
   }
 
   const config = useRuntimeConfig()
   const webKey = config.amapWebKey as string
   if (!webKey) {
-    return { paths: {} as Record<string, [number, number][]> }
+    return {
+      paths: {} as Record<string, [number, number][]>,
+      taxiCosts: {} as Record<string, number>,
+    }
   }
 
   const limited = body.segments.slice(0, 24)
   const paths: Record<string, [number, number][]> = {}
+  const taxiCosts: Record<string, number> = {}
 
-  // 2 并发 + 380ms 间隔拉取真实贴路折线，避免触发高德个人 Key 的 3 QPS 上限
+  // 2 并发 + 380ms 间隔拉取真实贴路折线与高德打车估价，避免触发高德个人 Key 的 3 QPS 上限
   let cursor = 0
   let nextSlot = 0
   const workers = Array.from({ length: Math.min(2, limited.length) }, async () => {
@@ -129,13 +141,16 @@ export default defineEventHandler(async (event) => {
       const wait = Math.max(0, nextSlot - now)
       nextSlot = Math.max(now, nextSlot) + 380
       if (wait > 0) await new Promise(r => setTimeout(r, wait))
-      const path = await fetchSingleRoadPolyline(seg, webKey)
-      if (path) {
-        paths[seg.key] = path
+      const result = await fetchSingleRoadPolyline(seg, webKey)
+      if (result) {
+        paths[seg.key] = result.path
+        if (typeof result.taxiCostYuan === 'number') {
+          taxiCosts[seg.key] = result.taxiCostYuan
+        }
       }
     }
   })
   await Promise.all(workers)
 
-  return { paths }
+  return { paths, taxiCosts }
 })

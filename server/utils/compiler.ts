@@ -319,6 +319,7 @@ function simulateTimeline(
   let currentMin = startMin
   let totalTravelMin = 0
   let totalDistanceMeters = 0
+  let totalTransportCostYuan = 0
   let crossDistrictJumps = 0
   let closedConflicts = 0
   let clusterSwitchCount = 0
@@ -364,6 +365,7 @@ function simulateTimeline(
       legToNext = getLeg(matrix, poi, nextPoi, pace)
       totalTravelMin += legToNext.durationMin
       totalDistanceMeters += legToNext.distanceMeters
+      totalTransportCostYuan += legToNext.costYuan ?? 0
       if (legToNext.crossDistrict) crossDistrictJumps++
       const nextCluster = poiClusterMap.get(nextPoi.id)
       if (nextCluster && nextCluster.id !== cluster.id) {
@@ -395,6 +397,7 @@ function simulateTimeline(
   const metrics: RouteMetrics = {
     totalTravelMin,
     totalDistanceKm: Number((totalDistanceMeters / 1000).toFixed(1)),
+    totalTransportCostYuan,
     crossDistrictJumps,
     closedConflicts,
     activeStopCount: order.length,
@@ -503,6 +506,7 @@ function aggregateMetrics(dayPlans: DayPlan[], islandCount: number): RouteMetric
   return {
     totalTravelMin: dayPlans.reduce((s, d) => s + d.metrics.totalTravelMin, 0),
     totalDistanceKm: Number(dayPlans.reduce((s, d) => s + d.metrics.totalDistanceKm, 0).toFixed(1)),
+    totalTransportCostYuan: dayPlans.reduce((s, d) => s + (d.metrics.totalTransportCostYuan ?? 0), 0),
     crossDistrictJumps: dayPlans.reduce((s, d) => s + d.metrics.crossDistrictJumps, 0),
     closedConflicts: dayPlans.reduce((s, d) => s + d.metrics.closedConflicts, 0),
     activeStopCount: dayPlans.reduce((s, d) => s + d.metrics.activeStopCount, 0),
@@ -691,6 +695,10 @@ export function compileItinerary(req: CompileRequest): CompileResult {
 
   const compiledMetrics = aggregateMetrics(dayPlans, islands.length)
   const savedTravelMin = Math.max(0, rawSim.metrics.totalTravelMin - compiledMetrics.totalTravelMin)
+  const savedTransportCostYuan = Math.max(
+    0,
+    (rawSim.metrics.totalTransportCostYuan ?? 0) - (compiledMetrics.totalTransportCostYuan ?? 0),
+  )
   const compileTimeMs = Number(Math.max(0.5, performance.now() - t0).toFixed(1))
 
   return {
@@ -703,6 +711,7 @@ export function compileItinerary(req: CompileRequest): CompileResult {
     rawMetrics: rawSim.metrics,
     compiledMetrics,
     savedTravelMin,
+    savedTransportCostYuan,
     clusters: allClusters,
     dayPlans,
     nodes: allNodes,
@@ -985,6 +994,10 @@ export async function recompileItinerary(
   recompiled.savedTravelMin = Math.max(
     0,
     compiled.rawMetrics.totalTravelMin - recompiled.compiledMetrics.totalTravelMin,
+  )
+  recompiled.savedTransportCostYuan = Math.max(
+    0,
+    (compiled.rawMetrics.totalTransportCostYuan ?? 0) - (recompiled.compiledMetrics.totalTransportCostYuan ?? 0),
   )
 
   return {
