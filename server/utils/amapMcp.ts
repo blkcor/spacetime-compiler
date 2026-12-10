@@ -16,6 +16,44 @@ export interface AmapMcpOptions {
   timeoutMs?: number
 }
 
+type McpCallToolFn = (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown> | null>
+
+/** 进程级 POI 检索缓存（30 分钟 TTL），避免重复查询同一地点浪费网络耗时 */
+const POI_CACHE_TTL_MS = 30 * 60 * 1000
+const poiCache = new Map<string, { poi: PoiItem; source: 'amap_mcp' | 'local_dataset'; expiresAt: number }>()
+
+function getCachedPoi(city: string, queryName: string): { poi: PoiItem; source: 'amap_mcp' | 'local_dataset' } | null {
+  const key = `${city.trim().toLowerCase()}::${queryName.trim().toLowerCase()}`
+  const hit = poiCache.get(key)
+  if (!hit) return null
+  if (Date.now() > hit.expiresAt) {
+    poiCache.delete(key)
+    return null
+  }
+  return { poi: { ...hit.poi }, source: hit.source }
+}
+
+function setCachedPoi(city: string, queryName: string, poi: PoiItem, source: 'amap_mcp' | 'local_dataset') {
+  const key = `${city.trim().toLowerCase()}::${queryName.trim().toLowerCase()}`
+  poiCache.set(key, { poi: { ...poi }, source, expiresAt: Date.now() + POI_CACHE_TTL_MS })
+}
+
+/** 进程级高德 QPS 节流器（个人/免费 Key 默认上限 3 QPS，控制在 ~2.5 QPS 防止触发限流） */
+let nextAmapSlotMs = 0
+async function waitAmapQpsSlot(minIntervalMs = 380): Promise<void> {
+  const now = Date.now()
+  const scheduled = Math.max(now, nextAmapSlotMs)
+  nextAmapSlotMs = scheduled + minIntervalMs
+  const waitMs = scheduled - now
+  if (waitMs > 0) {
+    await new Promise(resolve => setTimeout(resolve, waitMs))
+  }
+}
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, ms))
+}
+
 const EARTH_RADIUS_M = 6_371_000
 
 /** 计算两个 GCJ-02 坐标点之间的直线距离（米） */
@@ -38,8 +76,8 @@ export function estimateTravelLeg(from: PoiItem, to: PoiItem, pace = 50): Travel
   const roadMeters = Math.max(80, Math.round(straightMeters * 1.32))
   const crossDistrict = from.district !== to.district
 
-  // 节奏越慢（pace 越大），可接受步行上限越短（特种兵 1.6km，松弛感 0.9km）
-  const walkThresholdM = Math.round(1600 - (Math.min(100, Math.max(0, pace)) / 100) * 700)
+  // 节奏越慢（pace 越大），可接受步行上限越短（紧凑打卡 1.8km，松弛慢游 0.75km）
+  const walkThresholdM = Math.round(1800 - (Math.min(100, Math.max(0, pace)) / 100) * 1050)
 
   let mode: TransportMode
   let durationMin: number
@@ -88,7 +126,7 @@ function resolveOptions(options?: AmapMcpOptions) {
  * 仅在配置了 NUXT_AMAP_WEB_KEY 时启用；任何异常均由调用方无缝回退本地数据
  */
 async function withAmapMcpClient<T>(
-  runner: (callTool: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown> | null>) => Promise<T>,
+  runner: (callTool: McpCallToolFn) => Promise<T>,
   options?: AmapMcpOptions,
 ): Promise<T | null> {
   const { webKey, mcpUrl, timeoutMs } = resolveOptions(options)
@@ -101,7 +139,7 @@ async function withAmapMcpClient<T>(
 
   const client = new Client({
     name: 'spacetime-compiler',
-    version: '1.0.0',
+    version: '1.1.0',
   })
   const transport = new StreamableHTTPClientTransport(endpoint)
 
@@ -113,9 +151,13 @@ async function withAmapMcpClient<T>(
     const result = await Promise.race([
       (async () => {
         await client.connect(transport)
-        const callTool = async (name: string, args: Record<string, unknown>) => {
-          const raw = await client.callTool({ name, arguments: args })
-          return parseMcpJsonPayload(raw)
+        const callTool: McpCallToolFn = async (name: string, args: Record<string, unknown>) => {
+          try {
+            const raw = await client.callTool({ name, arguments: args })
+            return parseMcpJsonPayload(raw)
+          } catch {
+            return null
+          }
         }
         return await runner(callTool)
       })(),
@@ -127,6 +169,24 @@ async function withAmapMcpClient<T>(
   } finally {
     await client.close().catch(() => {})
   }
+}
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let nextIdx = 0
+  const poolSize = Math.max(1, Math.min(concurrency, items.length))
+  const runners = Array.from({ length: poolSize }, async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++
+      results[idx] = await worker(items[idx]!, idx)
+    }
+  })
+  await Promise.all(runners)
+  return results
 }
 
 async function callAmapMcpTool(
@@ -233,39 +293,8 @@ function mapRawAmapPoi(rawPoi: Record<string, unknown>, city: string, fallbackNa
   }
 }
 
-/**
- * POI 对齐：优先高德 MCP `maps_text_search` + `maps_search_detail`，无 Key 或失败时无缝回退本地真实城市数据集
- */
-export async function searchPoiWithFallback(
-  queryName: string,
-  city: string,
-  options?: AmapMcpOptions,
-): Promise<{ poi: PoiItem | null; source: 'amap_mcp' | 'local_dataset' }> {
+function matchLocalPoi(queryName: string, city: string): PoiItem | null {
   const normalized = queryName.trim().toLowerCase()
-
-  // 1. 尝试高德 MCP（单次连接内完成检索 + 详情坐标/营业时间补齐）
-  const mcpPoi = await withAmapMcpClient(async (callTool) => {
-    const parsed = await callTool('maps_text_search', { keywords: queryName, city })
-    const pois = Array.isArray(parsed?.pois) ? (parsed.pois as Record<string, unknown>[]) : []
-    if (pois.length === 0) return null
-
-    // 优先跳过地铁站/公交站，取真实目的地 POI
-    const candidate = pois.find(p => !/地铁站|公交站/.test(String(p.name || ''))) ?? pois[0]!
-    let enriched: Record<string, unknown> = candidate
-    if (!candidate.location && candidate.id) {
-      const detail = await callTool('maps_search_detail', { id: String(candidate.id) })
-      if (detail) {
-        enriched = { ...candidate, ...detail }
-      }
-    }
-    return mapRawAmapPoi(enriched, city, queryName, 'amap_mcp')
-  }, options)
-
-  if (mcpPoi) {
-    return { poi: mcpPoi, source: 'amap_mcp' }
-  }
-
-  // 2. 本地真实数据集兜底匹配
   const candidates = getAllKnownPois(city)
   const fallbackPool = candidates.length > 0 ? candidates : getAllKnownPois()
   const matched = fallbackPool.find((item) => {
@@ -275,75 +304,218 @@ export async function searchPoiWithFallback(
     )
     return nameMatch || Boolean(aliasMatch)
   })
+  return matched ? { ...matched } : null
+}
 
-  return {
-    poi: matched ? { ...matched } : null,
-    source: 'local_dataset',
+async function querySinglePoiViaRest(
+  queryName: string,
+  city: string,
+  webKey: string,
+): Promise<PoiItem | null> {
+  const attemptQueries = [
+    { keywords: queryName, city },
+    // 若带完整后缀或城市过滤未命中，尝试放宽匹配（如港澳地区或复合名称）
+    { keywords: `${city} ${queryName}`, city: '' },
+  ]
+
+  for (const q of attemptQueries) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await waitAmapQpsSlot(380)
+      const url = new URL('https://restapi.amap.com/v3/place/text')
+      url.searchParams.set('key', webKey)
+      url.searchParams.set('keywords', q.keywords)
+      if (q.city) url.searchParams.set('city', q.city)
+      url.searchParams.set('offset', '5')
+      url.searchParams.set('page', '1')
+      url.searchParams.set('extensions', 'all')
+
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 5000)
+      try {
+        const res = await fetch(url.toString(), { signal: controller.signal })
+        if (!res.ok) break
+        const data = await res.json() as {
+          status?: string
+          info?: string
+          infocode?: string
+          pois?: Record<string, unknown>[]
+        }
+
+        // 触发 QPS 限流时自动退避重试
+        if (data.status !== '1') {
+          if (/QPS|LIMIT/i.test(String(data.info || '')) || data.infocode === '10021') {
+            await sleep(650 * (attempt + 1))
+            continue
+          }
+          break
+        }
+
+        const pois = Array.isArray(data.pois) ? data.pois : []
+        if (pois.length === 0) break
+
+        const candidate = pois.find(p => !/地铁站|公交站|停车场|出入口/.test(String(p.name || ''))) ?? pois[0]!
+        const bizExt = (candidate.biz_ext && typeof candidate.biz_ext === 'object')
+          ? (candidate.biz_ext as Record<string, unknown>)
+          : {}
+        const enriched: Record<string, unknown> = {
+          ...candidate,
+          rating: candidate.rating || bizExt.rating,
+          open_time: candidate.open_time || bizExt.open_time,
+          opentime2: candidate.opentime2 || bizExt.opentime2,
+        }
+        const mapped = mapRawAmapPoi(enriched, city, queryName, 'amap_mcp')
+        if (mapped) return mapped
+        break
+      } catch {
+        break
+      } finally {
+        clearTimeout(timer)
+      }
+    }
   }
+  return null
+}
+
+async function querySinglePoiViaCallTool(
+  callTool: McpCallToolFn,
+  queryName: string,
+  city: string,
+): Promise<PoiItem | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await waitAmapQpsSlot(380)
+    const parsed = await callTool('maps_text_search', { keywords: queryName, city })
+    const pois = Array.isArray(parsed?.pois) ? (parsed.pois as Record<string, unknown>[]) : []
+    if (pois.length === 0) {
+      if (parsed === null && attempt === 0) {
+        await sleep(650)
+        continue
+      }
+      return null
+    }
+
+    // 优先跳过地铁站/公交站/停车场，取真实目的地 POI
+    const candidate = pois.find(p => !/地铁站|公交站|停车场|出入口/.test(String(p.name || ''))) ?? pois[0]!
+    let enriched: Record<string, unknown> = candidate
+    if (!candidate.location && candidate.id) {
+      await waitAmapQpsSlot(380)
+      const detail = await callTool('maps_search_detail', { id: String(candidate.id) })
+      if (detail) {
+        enriched = { ...candidate, ...detail }
+      }
+    }
+    return mapRawAmapPoi(enriched, city, queryName, 'amap_mcp')
+  }
+  return null
 }
 
 /**
- * 在指定受影响 POI 周边检索顺路室内/错峰 Plan B
- * 优先调用高德 MCP `maps_around_search`，无 Key 或无命中时使用本地顺路候选池确定性打分
+ * 批量 POI 对齐：
+ * 1. 先命中 30 分钟进程缓存（0ms）
+ * 2. 配置高德 Web Key 时，按 2.5 QPS 稳定节流（单次请求直接拿全量坐标与营业时间，自动退避重试防 10021 限流），
+ *    并在必要时互补调用高德 MCP，彻底避免免费 Key 并发超 QPS 导致大面积跳过
+ * 3. 无 Key 或未命中时回退本地真实城市数据集
  */
-export async function searchAroundPlanB(
+export async function batchSearchPoisWithFallback(
+  queryNames: string[],
+  city: string,
+  options?: AmapMcpOptions,
+  onItem?: (index: number, queryName: string, poi: PoiItem | null, source: 'amap_mcp' | 'local_dataset') => void,
+): Promise<Array<{ queryName: string; poi: PoiItem | null; source: 'amap_mcp' | 'local_dataset' }>> {
+  const results = new Array<{ queryName: string; poi: PoiItem | null; source: 'amap_mcp' | 'local_dataset' }>(queryNames.length)
+  const pendingIndices: number[] = []
+
+  // 1. 先命中进程缓存，0ms 返回
+  for (let i = 0; i < queryNames.length; i++) {
+    const name = queryNames[i]!
+    const cached = getCachedPoi(city, name)
+    if (cached) {
+      results[i] = { queryName: name, poi: cached.poi, source: cached.source }
+      onItem?.(i, name, cached.poi, cached.source)
+    } else {
+      pendingIndices.push(i)
+    }
+  }
+
+  if (pendingIndices.length === 0) {
+    return results
+  }
+
+  // 2. 配置高德 Key 时：优先使用单请求全量坐标的节流检索（比 MCP 双请求省一半 QPS，绝不触发 3 QPS 限流），
+  //    仅当单点未命中时再经 MCP 复查一次
+  const { webKey } = resolveOptions(options)
+  const mcpRetryIndices: number[] = []
+
+  if (webKey) {
+    await runWithConcurrency(pendingIndices, 2, async (origIdx) => {
+      const name = queryNames[origIdx]!
+      const restPoi = await querySinglePoiViaRest(name, city, webKey)
+      if (restPoi) {
+        setCachedPoi(city, name, restPoi, 'amap_mcp')
+        results[origIdx] = { queryName: name, poi: restPoi, source: 'amap_mcp' }
+        onItem?.(origIdx, name, restPoi, 'amap_mcp')
+      } else {
+        mcpRetryIndices.push(origIdx)
+      }
+    })
+
+    if (mcpRetryIndices.length > 0) {
+      const batchTimeoutMs = Math.max(options?.timeoutMs ?? 8000, 6000 + mcpRetryIndices.length * 1500)
+      await withAmapMcpClient(
+        async (callTool) => {
+          await runWithConcurrency(mcpRetryIndices, 2, async (origIdx) => {
+            const name = queryNames[origIdx]!
+            const mcpPoi = await querySinglePoiViaCallTool(callTool, name, city)
+            if (mcpPoi) {
+              setCachedPoi(city, name, mcpPoi, 'amap_mcp')
+              results[origIdx] = { queryName: name, poi: mcpPoi, source: 'amap_mcp' }
+              onItem?.(origIdx, name, mcpPoi, 'amap_mcp')
+            }
+          })
+          return true
+        },
+        { ...options, timeoutMs: batchTimeoutMs },
+      )
+    }
+  }
+
+  // 3. 仍未命中的项回退本地数据集补齐，并通知流式回调
+  for (const origIdx of pendingIndices) {
+    if (results[origIdx]) continue
+    const name = queryNames[origIdx]!
+    const localPoi = matchLocalPoi(name, city)
+    if (localPoi) {
+      setCachedPoi(city, name, localPoi, 'local_dataset')
+    }
+    results[origIdx] = { queryName: name, poi: localPoi, source: 'local_dataset' }
+    onItem?.(origIdx, name, localPoi, 'local_dataset')
+  }
+
+  return results
+}
+
+/**
+ * 单个 POI 对齐：优先缓存与高德 MCP，无 Key 或失败时无缝回退本地数据集
+ */
+export async function searchPoiWithFallback(
+  queryName: string,
+  city: string,
+  options?: AmapMcpOptions,
+): Promise<{ poi: PoiItem | null; source: 'amap_mcp' | 'local_dataset' }> {
+  const [first] = await batchSearchPoisWithFallback([queryName], city, options)
+  return {
+    poi: first?.poi ?? null,
+    source: first?.source ?? 'local_dataset',
+  }
+}
+
+function selectLocalPlanB(
   anchor: PoiItem,
   city: string,
   excludeIds: Set<string>,
   requireIndoor: boolean,
-  options?: AmapMcpOptions,
-): Promise<{ planB: PoiItem | null; source: 'amap_mcp' | 'local_dataset' }> {
-  // 1. 若配置了高德 MCP Key，尝试周边 1500m 检索室内文化/咖啡空间
-  const keywords = anchor.category === 'business'
-    ? '咖啡厅|商务中心'
-    : anchor.category === 'food'
-      ? '餐厅|商场'
-      : '美术馆|书店|咖啡厅'
-
-  const mcpPlanB = await withAmapMcpClient(async (callTool) => {
-    const parsed = await callTool('maps_around_search', {
-      location: `${anchor.location.lng},${anchor.location.lat}`,
-      keywords,
-      radius: '1500',
-    })
-    const pois = Array.isArray(parsed?.pois) ? (parsed.pois as Record<string, unknown>[]) : []
-    for (const rawPoi of pois.slice(0, 8)) {
-      const candidateId = `amap-${String(rawPoi.id || '')}`
-      const rawName = String(rawPoi.name || '')
-      if (
-        excludeIds.has(candidateId)
-        || rawName === anchor.name
-        || /停车场|入口|出口|洗手间|厕所|地铁站|公交站|ATM|营业厅/.test(rawName)
-      ) {
-        continue
-      }
-      let enriched: Record<string, unknown> = rawPoi
-      if (!rawPoi.location && rawPoi.id) {
-        const detail = await callTool('maps_search_detail', { id: String(rawPoi.id) })
-        if (detail) enriched = { ...rawPoi, ...detail }
-      }
-      const mapped = mapRawAmapPoi(enriched, city, `${anchor.name}周边室内备选`, 'plan_b')
-      if (mapped && !excludeIds.has(mapped.id)) {
-        return {
-          ...mapped,
-          indoor: true,
-          isPlanB: true,
-          replacesPoiId: anchor.id,
-        }
-      }
-    }
-    return null
-  }, options)
-
-  if (mcpPlanB) {
-    return { planB: mcpPlanB, source: 'amap_mcp' }
-  }
-
-  // 2. 本地真实顺路候选池确定性打分（距离 + 标签重合 + 室内约束）
+): PoiItem | null {
   const pool = getPlanBPoolForCity(city).filter(p => !excludeIds.has(p.id) && (!requireIndoor || p.indoor))
-  if (pool.length === 0) {
-    return { planB: null, source: 'local_dataset' }
-  }
+  if (pool.length === 0) return null
 
   const anchorTags = new Set(anchor.tags)
   let best: PoiItem | null = null
@@ -353,7 +525,6 @@ export async function searchAroundPlanB(
     const distM = haversineMeters(anchor.location, candidate.location)
     const tagOverlap = candidate.tags.filter(t => anchorTags.has(t)).length
     const sameCategoryBonus = candidate.category === anchor.category ? 350 : 0
-    // 越近越好，同标签和同类型给予距离抵扣
     const score = distM - tagOverlap * 320 - sameCategoryBonus
     if (score < bestScore) {
       bestScore = score
@@ -361,14 +532,114 @@ export async function searchAroundPlanB(
     }
   }
 
-  return {
-    planB: best
-      ? {
-          ...best,
-          isPlanB: true,
-          replacesPoiId: anchor.id,
-        }
-      : null,
-    source: 'local_dataset',
+  return best
+    ? {
+        ...best,
+        isPlanB: true,
+        replacesPoiId: anchor.id,
+      }
+    : null
+}
+
+async function queryAroundPlanBViaCallTool(
+  callTool: McpCallToolFn,
+  anchor: PoiItem,
+  city: string,
+  excludeIds: Set<string>,
+): Promise<PoiItem | null> {
+  const keywords = anchor.category === 'business'
+    ? '咖啡厅|商务中心'
+    : anchor.category === 'food'
+      ? '餐厅|商场'
+      : '美术馆|书店|咖啡厅'
+
+  const parsed = await callTool('maps_around_search', {
+    location: `${anchor.location.lng},${anchor.location.lat}`,
+    keywords,
+    radius: '1500',
+  })
+  const pois = Array.isArray(parsed?.pois) ? (parsed.pois as Record<string, unknown>[]) : []
+  for (const rawPoi of pois.slice(0, 8)) {
+    const candidateId = `amap-${String(rawPoi.id || '')}`
+    const rawName = String(rawPoi.name || '')
+    if (
+      excludeIds.has(candidateId)
+      || rawName === anchor.name
+      || /停车场|入口|出口|洗手间|厕所|地铁站|公交站|ATM|营业厅/.test(rawName)
+    ) {
+      continue
+    }
+    let enriched: Record<string, unknown> = rawPoi
+    if (!rawPoi.location && rawPoi.id) {
+      const detail = await callTool('maps_search_detail', { id: String(rawPoi.id) })
+      if (detail) enriched = { ...rawPoi, ...detail }
+    }
+    const mapped = mapRawAmapPoi(enriched, city, `${anchor.name}周边室内备选`, 'plan_b')
+    if (mapped && !excludeIds.has(mapped.id)) {
+      return {
+        ...mapped,
+        indoor: true,
+        isPlanB: true,
+        replacesPoiId: anchor.id,
+      }
+    }
   }
+  return null
+}
+
+/**
+ * 批量并发检索多个受影响站点的顺路 Plan B（复用单次 MCP 连接）
+ */
+export async function batchSearchAroundPlanB(
+  anchors: PoiItem[],
+  city: string,
+  excludeIds: Set<string>,
+  requireIndoor: boolean,
+  options?: AmapMcpOptions,
+): Promise<Map<string, { planB: PoiItem | null; source: 'amap_mcp' | 'local_dataset' }>> {
+  const resultMap = new Map<string, { planB: PoiItem | null; source: 'amap_mcp' | 'local_dataset' }>()
+  if (anchors.length === 0) return resultMap
+
+  const localExclude = new Set(excludeIds)
+  const { webKey } = resolveOptions(options)
+
+  if (webKey) {
+    const timeoutMs = Math.max(options?.timeoutMs ?? 6000, 6000 + anchors.length * 1000)
+    await withAmapMcpClient(
+      async (callTool) => {
+        await runWithConcurrency(anchors, 3, async (anchor) => {
+          const found = await queryAroundPlanBViaCallTool(callTool, anchor, city, localExclude)
+          if (found) {
+            localExclude.add(found.id)
+            resultMap.set(anchor.id, { planB: found, source: 'amap_mcp' })
+          }
+        })
+        return true
+      },
+      { ...options, timeoutMs },
+    )
+  }
+
+  for (const anchor of anchors) {
+    if (resultMap.has(anchor.id)) continue
+    const localPlanB = selectLocalPlanB(anchor, city, localExclude, requireIndoor)
+    if (localPlanB) localExclude.add(localPlanB.id)
+    resultMap.set(anchor.id, { planB: localPlanB, source: 'local_dataset' })
+  }
+
+  return resultMap
+}
+
+/**
+ * 在指定受影响 POI 周边检索顺路室内/错峰 Plan B
+ */
+export async function searchAroundPlanB(
+  anchor: PoiItem,
+  city: string,
+  excludeIds: Set<string>,
+  requireIndoor: boolean,
+  options?: AmapMcpOptions,
+): Promise<{ planB: PoiItem | null; source: 'amap_mcp' | 'local_dataset' }> {
+  const map = await batchSearchAroundPlanB([anchor], city, excludeIds, requireIndoor, options)
+  return map.get(anchor.id) ?? { planB: null, source: 'local_dataset' }
 }

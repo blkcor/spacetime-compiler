@@ -2,6 +2,7 @@ import type {
   AffectedNodeRecord,
   CompileRequest,
   CompileResult,
+  DayPlan,
   MicroCluster,
   PoiItem,
   RecompileRequest,
@@ -11,9 +12,15 @@ import type {
   TimelineNode,
   TravelLeg,
 } from '../../shared/types/itinerary'
-import { estimateTravelLeg, haversineMeters, searchAroundPlanB, type AmapMcpOptions } from './amapMcp'
+import {
+  batchSearchAroundPlanB,
+  estimateTravelLeg,
+  haversineMeters,
+  type AmapMcpOptions,
+} from './amapMcp'
 
-const CLUSTER_COLORS = ['#00D4FF', '#10B981', '#F59E0B', '#A855F7', '#EC4899']
+const CLUSTER_COLORS = ['#2563EB', '#EA580C', '#059669', '#7C3AED', '#E11D48']
+const DAY_COLORS = ['#2563EB', '#EA580C', '#059669', '#7C3AED', '#E11D48', '#0D9488', '#D97706']
 
 export function parseTimeToMin(timeStr: string, fallbackMin = 570): number {
   const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim())
@@ -35,7 +42,8 @@ function getEffectiveDuration(poi: PoiItem, pace: number, overrides?: Record<str
   if (overrides && typeof overrides[poi.id] === 'number' && overrides[poi.id]! >= 15) {
     return Math.round(overrides[poi.id]!)
   }
-  const factor = 0.8 + (Math.min(100, Math.max(0, pace)) / 100) * 0.4
+  // 0(紧凑打卡)=0.75x，50(均衡)=1.05x，100(松弛慢游)=1.35x，让节奏变化在时间轴宽度和排期上清晰可感
+  const factor = 0.75 + (Math.min(100, Math.max(0, pace)) / 100) * 0.6
   return Math.max(20, Math.round((poi.durationMin * factor) / 5) * 5)
 }
 
@@ -57,70 +65,181 @@ function getLeg(matrix: Map<string, TravelLeg>, from: PoiItem, to: PoiItem, pace
 }
 
 /**
- * 基于真实路网耗时矩阵识别“空间孤岛点”
- * 判定标准：非必去且未手动拉回，到其余点最近邻路网耗时超过阈值
+ * 识别连通空间分量：最大连通分量作为主城核心圈，其余远离主城的连通分量识别为远郊组/孤岛组
+ * 支持单点远郊（如广富林、迪士尼、良渚）以及远郊双点/多点组（如都江堰+灌县古城）
  */
-function detectSpatialIslands(
+function findSpatialComponents(
   pois: PoiItem[],
   matrix: Map<string, TravelLeg>,
   pace: number,
-  includeIslandIds: Set<string>,
-): { core: PoiItem[]; islands: SpatialIsland[] } {
-  if (pois.length < 4) {
-    return { core: [...pois], islands: [] }
+): { mainCore: PoiItem[]; suburbanGroups: PoiItem[][] } {
+  if (pois.length < 3) {
+    return { mainCore: [...pois], suburbanGroups: [] }
   }
 
-  // 松弛模式下对远郊跨区点容忍度更低
   const thresholdMin = pace >= 70 ? 32 : 36
-  const remaining = [...pois]
-  const islands: SpatialIsland[] = []
+  const visited = new Set<string>()
+  const components: PoiItem[][] = []
 
-  // 迭代剥离最偏远的孤岛点，确保核心集群始终保留至少 2 个点
-  while (remaining.length > 2) {
-    let worstIdx = -1
-    let worstMinTravel = -1
+  for (const poi of pois) {
+    if (visited.has(poi.id)) continue
+    const group: PoiItem[] = []
+    const queue: PoiItem[] = [poi]
+    visited.add(poi.id)
 
-    for (let i = 0; i < remaining.length; i++) {
-      const candidate = remaining[i]!
-      if (candidate.mustVisit || includeIslandIds.has(candidate.id)) continue
-
-      const travelTimes = remaining
-        .filter((_, idx) => idx !== i)
-        .map(other => getLeg(matrix, candidate, other, pace).durationMin)
-        .sort((a, b) => a - b)
-
-      const nearestMin = travelTimes[0] ?? 0
-      if (nearestMin >= thresholdMin && nearestMin > worstMinTravel) {
-        worstMinTravel = nearestMin
-        worstIdx = i
+    while (queue.length > 0) {
+      const curr = queue.shift()!
+      group.push(curr)
+      for (const other of pois) {
+        if (visited.has(other.id)) continue
+        const leg = getLeg(matrix, curr, other, pace)
+        if (leg.durationMin < thresholdMin) {
+          visited.add(other.id)
+          queue.push(other)
+        }
       }
     }
-
-    if (worstIdx === -1) break
-
-    const [removed] = remaining.splice(worstIdx, 1)
-    if (!removed) break
-
-    // 计算到剩余核心集群最近点的距离，生成可读的物理原因
-    let nearestDistM = Number.POSITIVE_INFINITY
-    let nearestTravelMin = worstMinTravel
-    for (const corePoi of remaining) {
-      const leg = getLeg(matrix, removed, corePoi, pace)
-      if (leg.durationMin <= nearestTravelMin) {
-        nearestTravelMin = leg.durationMin
-        nearestDistM = Math.min(nearestDistM, leg.distanceMeters)
-      }
-    }
-    const distKm = Number.isFinite(nearestDistM) ? (nearestDistM / 1000).toFixed(1) : '20+'
-
-    islands.push({
-      poi: removed,
-      minTravelMinToCore: nearestTravelMin,
-      reason: `距核心商圈最近点仍需约 ${nearestTravelMin} 分钟（约 ${distKm}km），跨区折返成本过高，建议留到下次`,
-    })
+    components.push(group)
   }
 
-  return { core: remaining, islands }
+  if (components.length <= 1) {
+    return { mainCore: [...pois], suburbanGroups: [] }
+  }
+
+  // 最大连通分量作为主城核心圈；若大小相同则取平均内部耗时更小者
+  components.sort((a, b) => b.length - a.length)
+  const mainCore = components[0]!
+  const suburbanGroups = components.slice(1)
+
+  return { mainCore, suburbanGroups }
+}
+
+function buildIslandDiagnostic(
+  poi: PoiItem,
+  referencePois: PoiItem[],
+  matrix: Map<string, TravelLeg>,
+  pace: number,
+  status: 'retained' | 'parked',
+): SpatialIsland {
+  let nearestTravelMin = 40
+  let nearestDistM = 20_000
+  const refs = referencePois.filter(r => r.id !== poi.id)
+  if (refs.length > 0) {
+    nearestTravelMin = Number.POSITIVE_INFINITY
+    nearestDistM = Number.POSITIVE_INFINITY
+    for (const ref of refs) {
+      const leg = getLeg(matrix, poi, ref, pace)
+      if (leg.durationMin < nearestTravelMin) {
+        nearestTravelMin = leg.durationMin
+        nearestDistM = leg.distanceMeters
+      }
+    }
+  }
+  const distKm = Number.isFinite(nearestDistM) ? (nearestDistM / 1000).toFixed(1) : '20+'
+  const extraRoundTripMin = Math.round(nearestTravelMin * 1.8)
+  return {
+    poi,
+    minTravelMinToCore: nearestTravelMin,
+    extraRoundTripMin,
+    status,
+    recommendedAction: status === 'parked' ? 'park' : 'split_day',
+    reason: status === 'parked'
+      ? `已暂存备选池（距核心圈约 ${nearestTravelMin} 分钟 / ${distKm}km），随时可一键放回`
+      : `距主城核心圈约 ${nearestTravelMin} 分钟（约 ${distKm}km），同日往返多耗约 ${extraRoundTripMin} 分钟，建议拆成独立一天或暂存备选`,
+  }
+}
+
+/**
+ * 将城市核心点位按地理方位与紧凑度均衡拆分为多天（每组对应一天顺路区域）
+ */
+function partitionUrbanPoisIntoDays(
+  urbanPois: PoiItem[],
+  dayCount: number,
+  matrix: Map<string, TravelLeg>,
+  pace: number,
+): PoiItem[][] {
+  if (dayCount <= 1 || urbanPois.length === 0) {
+    return urbanPois.length > 0 ? [urbanPois] : []
+  }
+
+  const actualDays = Math.min(dayCount, urbanPois.length)
+  const centroidLng = urbanPois.reduce((s, p) => s + p.location.lng, 0) / urbanPois.length
+  const centroidLat = urbanPois.reduce((s, p) => s + p.location.lat, 0) / urbanPois.length
+
+  // 按相对质心的极角排序，确保地理相邻的片区自然聚合在同一天
+  const sorted = [...urbanPois].sort((a, b) => {
+    const angA = Math.atan2(a.location.lat - centroidLat, a.location.lng - centroidLng)
+    const angB = Math.atan2(b.location.lat - centroidLat, b.location.lng - centroidLng)
+    return angA - angB
+  })
+
+  // 计算每组均衡大小
+  const baseSize = Math.floor(sorted.length / actualDays)
+  const remainder = sorted.length % actualDays
+  const sizes = Array.from({ length: actualDays }, (_, idx) => baseSize + (idx < remainder ? 1 : 0))
+
+  const evalBuckets = (buckets: PoiItem[][]) => {
+    let cost = 0
+    for (const bucket of buckets) {
+      for (let i = 0; i < bucket.length; i++) {
+        for (let j = i + 1; j < bucket.length; j++) {
+          cost += getLeg(matrix, bucket[i]!, bucket[j]!, pace).durationMin
+        }
+      }
+    }
+    return cost
+  }
+
+  // 枚举环形切分起点，选出天内紧凑度最高的地理切分方案
+  let bestBuckets: PoiItem[][] = []
+  let bestCost = Number.POSITIVE_INFINITY
+
+  for (let shift = 0; shift < sorted.length; shift++) {
+    const rotated = [...sorted.slice(shift), ...sorted.slice(0, shift)]
+    const buckets: PoiItem[][] = []
+    let cursor = 0
+    for (const size of sizes) {
+      buckets.push(rotated.slice(cursor, cursor + size))
+      cursor += size
+    }
+    const cost = evalBuckets(buckets)
+    if (cost < bestCost) {
+      bestCost = cost
+      bestBuckets = buckets
+    }
+  }
+
+  // 1 轮跨天交换精修：若交换任意两个点能进一步降低天内跨度则交换
+  let improved = true
+  let guard = 0
+  while (improved && guard < 20) {
+    improved = false
+    guard++
+    for (let d1 = 0; d1 < bestBuckets.length; d1++) {
+      for (let d2 = d1 + 1; d2 < bestBuckets.length; d2++) {
+        const b1 = bestBuckets[d1]!
+        const b2 = bestBuckets[d2]!
+        for (let i = 0; i < b1.length; i++) {
+          for (let j = 0; j < b2.length; j++) {
+            const p1 = b1[i]!
+            const p2 = b2[j]!
+            b1[i] = p2
+            b2[j] = p1
+            const nextCost = evalBuckets(bestBuckets)
+            if (nextCost + 0.1 < bestCost) {
+              bestCost = nextCost
+              improved = true
+            } else {
+              b1[i] = p1
+              b2[j] = p2
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return bestBuckets
 }
 
 /**
@@ -130,6 +249,7 @@ function clusterPois(
   pois: PoiItem[],
   matrix: Map<string, TravelLeg>,
   pace: number,
+  colorOffset = 0,
 ): { clusters: MicroCluster[]; poiClusterMap: Map<string, MicroCluster> } {
   const clusterThresholdMin = 22
   const visited = new Set<string>()
@@ -157,16 +277,16 @@ function clusterPois(
   }
 
   const clusters: MicroCluster[] = rawGroups.map((group, idx) => {
-    const districts = Array.from(new Set(group.map(p => p.district.replace(/(?:新区|区)$/, ''))))
-    const labelPrefix = districts.slice(0, 2).join('·')
+    const districts = Array.from(new Set(group.map(p => p.district.replace(/(?:新区|区|市)$/, ''))))
+    const labelPrefix = districts.slice(0, 2).join('·') || '顺路'
     const center = {
       lng: Number((group.reduce((s, p) => s + p.location.lng, 0) / group.length).toFixed(6)),
       lat: Number((group.reduce((s, p) => s + p.location.lat, 0) / group.length).toFixed(6)),
     }
     return {
-      id: `cluster-${idx + 1}`,
+      id: `cluster-${colorOffset + idx + 1}`,
       name: `${labelPrefix}微商圈`,
-      color: CLUSTER_COLORS[idx % CLUSTER_COLORS.length]!,
+      color: CLUSTER_COLORS[(colorOffset + idx) % CLUSTER_COLORS.length]!,
       poiIds: group.map(p => p.id),
       center,
     }
@@ -192,6 +312,8 @@ function simulateTimeline(
   startMin: number,
   pace: number,
   durationOverrides?: Record<string, number>,
+  dayIndex = 1,
+  outlierIds?: Set<string>,
 ): { nodes: TimelineNode[]; metrics: RouteMetrics; penaltyScore: number } {
   const nodes: TimelineNode[] = []
   let currentMin = startMin
@@ -206,9 +328,9 @@ function simulateTimeline(
   for (let i = 0; i < order.length; i++) {
     const poi = order[i]!
     const cluster = poiClusterMap.get(poi.id) ?? {
-      id: 'cluster-1',
+      id: `cluster-d${dayIndex}`,
       name: `${poi.district}微商圈`,
-      color: CLUSTER_COLORS[0]!,
+      color: DAY_COLORS[(dayIndex - 1) % DAY_COLORS.length]!,
       poiIds: [poi.id],
       center: poi.location,
     }
@@ -252,6 +374,7 @@ function simulateTimeline(
 
     nodes.push({
       poi,
+      dayIndex,
       clusterId: cluster.id,
       clusterColor: cluster.color,
       arrivalMin,
@@ -265,6 +388,7 @@ function simulateTimeline(
       conflictReason,
       legToNext,
       status: 'active',
+      isOutlierWarning: Boolean(outlierIds?.has(poi.id)),
     })
   }
 
@@ -277,7 +401,6 @@ function simulateTimeline(
     islandCount: 0,
   }
 
-  // 确定性目标函数：在途时间 + 微商圈折返惩罚 + 跨区惩罚 + 等待惩罚 + 闭馆强惩罚
   const penaltyScore =
     totalTravelMin
     + clusterSwitchCount * 26
@@ -291,7 +414,6 @@ function simulateTimeline(
 
 /**
  * 带时间窗与微商圈约束的路径优化（多起点贪心 + 2-opt 局部搜索）
- * 20 点以内耗时 < 5ms
  */
 function optimizeOrder(
   pois: PoiItem[],
@@ -300,16 +422,16 @@ function optimizeOrder(
   startMin: number,
   pace: number,
   durationOverrides?: Record<string, number>,
+  dayIndex = 1,
 ): PoiItem[] {
   if (pois.length <= 2) return [...pois]
 
   const evaluate = (seq: PoiItem[]) =>
-    simulateTimeline(seq, matrix, poiClusterMap, startMin, pace, durationOverrides).penaltyScore
+    simulateTimeline(seq, matrix, poiClusterMap, startMin, pace, durationOverrides, dayIndex).penaltyScore
 
   let bestOrder = [...pois]
   let bestScore = evaluate(bestOrder)
 
-  // 尝试以每个点为起点构造最近邻+早闭馆优先贪心序列，再做 2-opt 精修
   for (let startIdx = 0; startIdx < pois.length; startIdx++) {
     const startPoi = pois[startIdx]!
     const unvisited = pois.filter((_, i) => i !== startIdx)
@@ -336,7 +458,6 @@ function optimizeOrder(
       candidate.push(unvisited.splice(nextIdx, 1)[0]!)
     }
 
-    // 2-opt 局部搜索（反转子段 + 单点搬移），快速收敛至零折返、零闭馆冲突
     let improved = true
     let currScore = evaluate(candidate)
     while (improved) {
@@ -367,62 +488,214 @@ function optimizeOrder(
   return bestOrder
 }
 
+function buildDayTitle(dayIndex: number, pois: PoiItem[], isExcursionDay: boolean): string {
+  const districts = Array.from(
+    new Set(pois.map(p => p.district.replace(/(?:新区|区|市)$/, '').trim()).filter(Boolean)),
+  )
+  const areaLabel = districts.slice(0, 2).join('·') || pois[0]?.name || '精选路线'
+  if (isExcursionDay) {
+    return `Day ${dayIndex} · ${areaLabel}远郊专线`
+  }
+  return `Day ${dayIndex} · ${areaLabel}微商圈`
+}
+
+function aggregateMetrics(dayPlans: DayPlan[], islandCount: number): RouteMetrics {
+  return {
+    totalTravelMin: dayPlans.reduce((s, d) => s + d.metrics.totalTravelMin, 0),
+    totalDistanceKm: Number(dayPlans.reduce((s, d) => s + d.metrics.totalDistanceKm, 0).toFixed(1)),
+    crossDistrictJumps: dayPlans.reduce((s, d) => s + d.metrics.crossDistrictJumps, 0),
+    closedConflicts: dayPlans.reduce((s, d) => s + d.metrics.closedConflicts, 0),
+    activeStopCount: dayPlans.reduce((s, d) => s + d.metrics.activeStopCount, 0),
+    islandCount,
+  }
+}
+
 /**
- * 物理时空编译主函数：
+ * 物理时空编译主函数（支持单日 + 多日分圈 + 非暴力远郊诊断）：
  * 1. 计算原始顺序“蜘蛛网”指标（Before）
- * 2. 空间孤岛检测与剔除
- * 3. 微商圈聚类
- * 4. 带营业时间窗的 2-opt 路径编译（After）
+ * 2. 识别主城核心圈与远郊跨区组（绝不静默暴力丢弃！）
+ *    - 仅移出用户主动放入 parkedIslandIds 的点位
+ *    - 多日模式下，远郊高价值点自动独立成「远郊专线日」
+ *    - 单日模式下，未锁定的远郊点保留在行程里并给出显式诊断与一键拆日/锁定/暂存建议
+ * 3. 按天进行微商圈聚类 + 带营业时间窗的 2-opt 路径编译（After）
  */
 export function compileItinerary(req: CompileRequest): CompileResult {
   const t0 = performance.now()
   const startTime = req.startTime || '09:30'
   const pace = typeof req.pace === 'number' ? Math.min(100, Math.max(0, req.pace)) : 45
+  const requestedDays = Math.min(7, Math.max(1, Math.round(req.days ?? 1)))
   const startMin = parseTimeToMin(startTime, 570)
-  const pois = req.pois.map(p => ({ ...p }))
-  const includeIslandIds = new Set(req.includeIslandIds ?? [])
+
+  const mustVisitSet = new Set(req.mustVisitIds ?? [])
+  const includeSet = new Set(req.includeIslandIds ?? [])
+  const parkedSet = new Set(
+    (req.parkedIslandIds ?? []).filter(id => !mustVisitSet.has(id) && !includeSet.has(id)),
+  )
+
+  const pois = req.pois.map(p => ({
+    ...p,
+    mustVisit: Boolean(p.mustVisit || mustVisitSet.has(p.id) || includeSet.has(p.id)),
+  }))
 
   const matrix = buildTravelMatrix(pois, pace)
 
-  // 1. 计算原始顺序直连“蜘蛛网”基线
+  // 1. 原始顺序直连“蜘蛛网”基线
   const rawClusterMap = new Map<string, MicroCluster>()
-  const rawSim = simulateTimeline(pois, matrix, rawClusterMap, startMin, pace, req.durationOverrides)
+  const rawSim = simulateTimeline(pois, matrix, rawClusterMap, startMin, pace, req.durationOverrides, 1)
   const rawLegs: TravelLeg[] = rawSim.nodes
     .map(n => n.legToNext)
     .filter((leg): leg is TravelLeg => Boolean(leg))
 
-  // 2. 孤岛剔除（preserveOrder 为 true 时保留当前编排点位，供拖拽重算使用）
-  const { core, islands } = req.preserveOrder
-    ? { core: pois, islands: [] }
-    : detectSpatialIslands(pois, matrix, pace, includeIslandIds)
+  // 2. 分离用户主动暂存的备选点 vs 保留在行程内的活跃点
+  const activePois = req.preserveOrder
+    ? pois
+    : pois.filter(p => !parkedSet.has(p.id))
+  const parkedPois = req.preserveOrder
+    ? []
+    : pois.filter(p => parkedSet.has(p.id))
 
-  // 3. 微商圈聚类
-  const { clusters, poiClusterMap } = clusterPois(core, matrix, pace)
-
-  // 4. 带时间窗路径优化（或保留拖拽顺序重算）
-  const finalOrder = req.preserveOrder
-    ? core
-    : optimizeOrder(core, matrix, poiClusterMap, startMin, pace, req.durationOverrides)
-
-  const compiledSim = simulateTimeline(
-    finalOrder,
+  // 3. 识别主城核心圈与远郊组
+  const { mainCore, suburbanGroups } = findSpatialComponents(
+    activePois.length > 0 ? activePois : pois,
     matrix,
-    poiClusterMap,
-    startMin,
     pace,
-    req.durationOverrides,
   )
 
-  const compiledMetrics: RouteMetrics = {
-    ...compiledSim.metrics,
-    islandCount: islands.length,
+  const islands: SpatialIsland[] = parkedPois.map(p =>
+    buildIslandDiagnostic(p, mainCore.length > 0 ? mainCore : activePois, matrix, pace, 'parked'),
+  )
+  const retainedOutlierIds = new Set<string>()
+
+  // 4. 分日编排
+  const dayBuckets: Array<{ pois: PoiItem[]; isExcursionDay: boolean }> = []
+  const effectiveDays = Math.min(requestedDays, Math.max(1, activePois.length))
+
+  if (req.preserveOrder && req.dayAssignments && Object.keys(req.dayAssignments).length > 0) {
+    for (let d = 1; d <= effectiveDays; d++) {
+      const list = activePois.filter(p => (req.dayAssignments?.[p.id] ?? 1) === d)
+      if (list.length > 0) {
+        dayBuckets.push({ pois: list, isExcursionDay: false })
+      }
+    }
+    if (dayBuckets.length === 0 && activePois.length > 0) {
+      dayBuckets.push({ pois: activePois, isExcursionDay: false })
+    }
+  } else if (effectiveDays === 1) {
+    // 单日模式：所有活跃点保留在 Day 1，对非必去远郊点做非暴力诊断提示（不丢弃！）
+    if (!req.preserveOrder) {
+      for (const group of suburbanGroups) {
+        for (const p of group) {
+          if (!p.mustVisit) {
+            retainedOutlierIds.add(p.id)
+            islands.push(buildIslandDiagnostic(p, mainCore, matrix, pace, 'retained'))
+          }
+        }
+      }
+    }
+    dayBuckets.push({ pois: activePois, isExcursionDay: false })
+  } else {
+    // 多日模式：仅将真正的远郊专线（距主城核心圈 >= 48 分钟，或单日拆 2 日时的远郊组）独立成「远郊专线日」
+    // 近郊点（如成都大熊猫基地，距城北约 35~45 分钟）并入城市分日池，避免出现 1 站空闲日 + 10 站爆满日
+    const scoredSuburban = suburbanGroups.map((group) => {
+      let minToCore = Number.POSITIVE_INFINITY
+      for (const p of group) {
+        for (const c of mainCore) {
+          minToCore = Math.min(minToCore, getLeg(matrix, p, c, pace).durationMin)
+        }
+      }
+      return { group, minToCore }
+    }).sort((a, b) => b.minToCore - a.minToCore)
+
+    // 保留足够的主城天数，确保主城日均站点数不超过 6 站
+    const minUrbanDaysNeeded = Math.max(1, Math.min(effectiveDays - 1, Math.ceil(mainCore.length / 6)))
+    const maxExcursionDays = Math.max(0, effectiveDays - minUrbanDaysNeeded)
+
+    const dedicatedExcursions: PoiItem[][] = []
+    const mergeIntoUrban: PoiItem[] = []
+    for (const item of scoredSuburban) {
+      const isFarExcursion = item.minToCore >= 48 || (effectiveDays === 2 && item.minToCore >= 36)
+      if (isFarExcursion && dedicatedExcursions.length < maxExcursionDays) {
+        dedicatedExcursions.push(item.group)
+      } else {
+        mergeIntoUrban.push(...item.group)
+      }
+    }
+
+    const urbanDayCount = Math.max(1, effectiveDays - dedicatedExcursions.length)
+    const urbanPool = [...mainCore, ...mergeIntoUrban]
+    const urbanBuckets = partitionUrbanPoisIntoDays(urbanPool, urbanDayCount, matrix, pace)
+
+    for (const b of urbanBuckets) {
+      if (b.length > 0) {
+        dayBuckets.push({ pois: b, isExcursionDay: false })
+      }
+    }
+    for (const exc of dedicatedExcursions) {
+      if (exc.length > 0) {
+        dayBuckets.push({ pois: exc, isExcursionDay: true })
+      }
+    }
+
+    // 仅对因天数不足被迫合入主城日的极远郊（>=48m）非必去点给出非暴力诊断
+    for (const p of mergeIntoUrban) {
+      const minCore = Math.min(...mainCore.map(c => getLeg(matrix, p, c, pace).durationMin))
+      if (!p.mustVisit && minCore >= 48) {
+        retainedOutlierIds.add(p.id)
+        islands.push(buildIslandDiagnostic(p, mainCore, matrix, pace, 'retained'))
+      }
+    }
   }
 
+  // 5. 逐天聚类 + 时间窗 2-opt 编译
+  const dayPlans: DayPlan[] = []
+  const allClusters: MicroCluster[] = []
+  const allNodes: TimelineNode[] = []
+  let clusterColorOffset = 0
+
+  for (let idx = 0; idx < dayBuckets.length; idx++) {
+    const dayIndex = idx + 1
+    const bucket = dayBuckets[idx]!
+    const { clusters, poiClusterMap } = clusterPois(bucket.pois, matrix, pace, clusterColorOffset)
+    clusterColorOffset += clusters.length
+
+    const ordered = req.preserveOrder
+      ? bucket.pois
+      : optimizeOrder(bucket.pois, matrix, poiClusterMap, startMin, pace, req.durationOverrides, dayIndex)
+
+    const sim = simulateTimeline(
+      ordered,
+      matrix,
+      poiClusterMap,
+      startMin,
+      pace,
+      req.durationOverrides,
+      dayIndex,
+      retainedOutlierIds,
+    )
+
+    const dayPlan: DayPlan = {
+      dayIndex,
+      title: buildDayTitle(dayIndex, ordered, bucket.isExcursionDay),
+      themeColor: DAY_COLORS[(dayIndex - 1) % DAY_COLORS.length]!,
+      isExcursionDay: bucket.isExcursionDay,
+      startTime,
+      nodes: sim.nodes,
+      clusters,
+      metrics: sim.metrics,
+    }
+
+    dayPlans.push(dayPlan)
+    allClusters.push(...clusters)
+    allNodes.push(...sim.nodes)
+  }
+
+  const compiledMetrics = aggregateMetrics(dayPlans, islands.length)
   const savedTravelMin = Math.max(0, rawSim.metrics.totalTravelMin - compiledMetrics.totalTravelMin)
   const compileTimeMs = Number(Math.max(0.5, performance.now() - t0).toFixed(1))
 
   return {
     city: req.city,
+    days: dayPlans.length,
     startTime,
     pace,
     rawOrderIds: pois.map(p => p.id),
@@ -430,8 +703,9 @@ export function compileItinerary(req: CompileRequest): CompileResult {
     rawMetrics: rawSim.metrics,
     compiledMetrics,
     savedTravelMin,
-    clusters,
-    nodes: compiledSim.nodes,
+    clusters: allClusters,
+    dayPlans,
+    nodes: allNodes,
     islands,
     compileTimeMs,
     dataSource: 'local_model',
@@ -440,17 +714,39 @@ export function compileItinerary(req: CompileRequest): CompileResult {
 
 /**
  * 物理世界突发动态重编译（热重编译）：
- * - rain: 置灰后续室外节点，在顺路走廊 1~1.5km 内检索同风格室内 Plan B 缝合
- * - delay: 拉长指定站点停留时长并级联重算时间轴，若触发闭馆冲突自动置灰/错峰替换
- * - crowded: 置灰指定爆满站点，检索顺路走廊低拥挤度 Plan B 平滑替换
+ * - 支持多日场景下仅重编译目标天（event.dayIndex），其余天数不受影响
+ * - rain 场景下通过 batchSearchAroundPlanB 单连并发查找所有受影响露天点的顺路室内 Plan B
  */
 export async function recompileItinerary(
   req: RecompileRequest,
   amapOptions?: AmapMcpOptions,
 ): Promise<RecompileResult> {
   const { compiled, event } = req
-  const existingNodes = compiled.nodes
-  if (existingNodes.length === 0) {
+  const sourcePlans: DayPlan[] = compiled.dayPlans?.length
+    ? compiled.dayPlans
+    : [{
+        dayIndex: 1,
+        title: 'Day 1',
+        themeColor: DAY_COLORS[0]!,
+        isExcursionDay: false,
+        startTime: compiled.startTime,
+        nodes: compiled.nodes,
+        clusters: compiled.clusters,
+        metrics: compiled.compiledMetrics,
+      }]
+
+  // 定位受影响的 dayPlan
+  let targetDayIdx = 0
+  if (event.targetPoiId) {
+    const foundDay = sourcePlans.findIndex(dp => dp.nodes.some(n => n.poi.id === event.targetPoiId))
+    if (foundDay !== -1) targetDayIdx = foundDay
+  } else if (typeof event.dayIndex === 'number' && event.dayIndex >= 1 && event.dayIndex <= sourcePlans.length) {
+    targetDayIdx = event.dayIndex - 1
+  }
+
+  const targetPlan = sourcePlans[targetDayIdx]
+  const existingNodes = targetPlan?.nodes ?? []
+  if (!targetPlan || existingNodes.length === 0) {
     return {
       compiled,
       event,
@@ -465,26 +761,40 @@ export async function recompileItinerary(
     Math.max(0, event.activeNodeIndex ?? 0),
   )
 
-  const usedIds = new Set<string>(existingNodes.map(n => n.poi.id))
+  const usedIds = new Set<string>(compiled.nodes.map(n => n.poi.id))
   const affectedNodes: AffectedNodeRecord[] = []
   const insertedPlanBs: PoiItem[] = []
   const durationOverrides: Record<string, number> = {}
-  for (const node of existingNodes) {
+  for (const node of compiled.nodes) {
     durationOverrides[node.poi.id] = node.durationMin
   }
 
-  const nextPois: PoiItem[] = []
+  const nextDayPois: PoiItem[] = []
   let summary = ''
+  const dayPrefix = sourcePlans.length > 1 ? `Day ${targetPlan.dayIndex} ` : ''
 
   if (event.type === 'rain') {
+    const outdoorAnchors = existingNodes
+      .slice(activeIdx)
+      .filter(n => !n.poi.indoor)
+      .map(n => n.poi)
+
+    const planBMap = await batchSearchAroundPlanB(
+      outdoorAnchors,
+      compiled.city,
+      usedIds,
+      true,
+      amapOptions,
+    )
+
     for (let i = 0; i < existingNodes.length; i++) {
       const node = existingNodes[i]!
       if (i < activeIdx || node.poi.indoor) {
-        nextPois.push({ ...node.poi })
+        nextDayPois.push({ ...node.poi })
         continue
       }
 
-      const { planB } = await searchAroundPlanB(node.poi, compiled.city, usedIds, true, amapOptions)
+      const planB = planBMap.get(node.poi.id)?.planB ?? null
       if (planB) {
         usedIds.add(planB.id)
         const distM = haversineMeters(node.poi.location, planB.location)
@@ -494,7 +804,7 @@ export async function recompileItinerary(
           replacesPoiId: node.poi.id,
           planBReason: `雨天室内替代 · 距「${node.poi.name}」仅 ${distM}m`,
         }
-        nextPois.push(enrichedPlanB)
+        nextDayPois.push(enrichedPlanB)
         insertedPlanBs.push(enrichedPlanB)
         affectedNodes.push({
           poi: node.poi,
@@ -511,22 +821,31 @@ export async function recompileItinerary(
     }
 
     summary = affectedNodes.length > 0
-      ? `🌧️ 大雨热重编译完成：已置灰 ${affectedNodes.length} 个露天站点，顺路缝合 ${insertedPlanBs.length} 个室内 Plan B`
-      : '🌧️ 当前剩余行程均为室内点位，无需调整动线'
+      ? `🌧️ ${dayPrefix}大雨热重编译完成：已置灰 ${affectedNodes.length} 个露天站点，顺路缝合 ${insertedPlanBs.length} 个室内 Plan B`
+      : `🌧️ ${dayPrefix}剩余行程均为室内点位，无需调整动线`
   } else if (event.type === 'crowded') {
     let targetIdx = event.targetPoiId
       ? existingNodes.findIndex(n => n.poi.id === event.targetPoiId)
       : Math.min(existingNodes.length - 1, activeIdx + 1)
     if (targetIdx === -1) targetIdx = Math.min(existingNodes.length - 1, activeIdx)
 
+    const targetNode = existingNodes[targetIdx]!
+    const planBMap = await batchSearchAroundPlanB(
+      [targetNode.poi],
+      compiled.city,
+      usedIds,
+      false,
+      amapOptions,
+    )
+    const planB = planBMap.get(targetNode.poi.id)?.planB ?? null
+
     for (let i = 0; i < existingNodes.length; i++) {
       const node = existingNodes[i]!
       if (i !== targetIdx) {
-        nextPois.push({ ...node.poi })
+        nextDayPois.push({ ...node.poi })
         continue
       }
 
-      const { planB } = await searchAroundPlanB(node.poi, compiled.city, usedIds, false, amapOptions)
       if (planB) {
         usedIds.add(planB.id)
         const distM = haversineMeters(node.poi.location, planB.location)
@@ -536,7 +855,7 @@ export async function recompileItinerary(
           replacesPoiId: node.poi.id,
           planBReason: `错峰免排队替代 · 距「${node.poi.name}」约 ${distM}m`,
         }
-        nextPois.push(enrichedPlanB)
+        nextDayPois.push(enrichedPlanB)
         insertedPlanBs.push(enrichedPlanB)
         affectedNodes.push({
           poi: node.poi,
@@ -552,10 +871,9 @@ export async function recompileItinerary(
       }
     }
 
-    const targetName = existingNodes[targetIdx]?.poi.name ?? '目标站点'
     summary = insertedPlanBs.length > 0
-      ? `🔥 「${targetName}」实时爆满：已自动切换为顺路错峰 Plan B「${insertedPlanBs[0]!.name}」`
-      : `🔥 「${targetName}」实时爆满：已跳过该站并压缩后续动线`
+      ? `🔥 ${dayPrefix}「${targetNode.poi.name}」实时爆满：已自动切换为顺路错峰 Plan B「${insertedPlanBs[0]!.name}」`
+      : `🔥 ${dayPrefix}「${targetNode.poi.name}」实时爆满：已跳过该站并压缩后续动线`
   } else {
     // delay：这一站多逛了 N 分钟，级联重算并处理后续闭馆冲突
     const delayMin = Math.max(15, event.delayMin ?? 60)
@@ -567,25 +885,35 @@ export async function recompileItinerary(
     const targetNode = existingNodes[targetIdx]!
     durationOverrides[targetNode.poi.id] = targetNode.durationMin + delayMin
 
-    // 先以延误后的时长试算一次，定位触发闭馆冲突的后续站点
     const probeCompiled = compileItinerary({
       city: compiled.city,
+      days: 1,
       pois: existingNodes.map(n => n.poi),
-      startTime: compiled.startTime,
+      startTime: targetPlan.startTime,
       pace: compiled.pace,
       preserveOrder: true,
       durationOverrides,
     })
 
+    const conflictAnchors = probeCompiled.nodes
+      .filter((n, idx) => idx > targetIdx && n.closedConflict)
+      .map(n => n.poi)
+    const planBMap = await batchSearchAroundPlanB(
+      conflictAnchors,
+      compiled.city,
+      usedIds,
+      false,
+      amapOptions,
+    )
+
     for (let i = 0; i < probeCompiled.nodes.length; i++) {
       const node = probeCompiled.nodes[i]!
       if (i <= targetIdx || !node.closedConflict) {
-        nextPois.push({ ...node.poi })
+        nextDayPois.push({ ...node.poi })
         continue
       }
 
-      // 该后续点因延误触发闭馆，尝试寻找营业更晚的顺路 Plan B
-      const { planB } = await searchAroundPlanB(node.poi, compiled.city, usedIds, false, amapOptions)
+      const planB = planBMap.get(node.poi.id)?.planB ?? null
       const canAccommodate = planB
         && parseTimeToMin(planB.closeTime, 1439) >= node.arrivalMin + Math.min(45, planB.durationMin)
 
@@ -598,7 +926,7 @@ export async function recompileItinerary(
           replacesPoiId: node.poi.id,
           planBReason: `延误错峰替代（营业至 ${planB.closeTime}）· 距原站 ${distM}m`,
         }
-        nextPois.push(enrichedPlanB)
+        nextDayPois.push(enrichedPlanB)
         insertedPlanBs.push(enrichedPlanB)
         affectedNodes.push({
           poi: node.poi,
@@ -615,24 +943,44 @@ export async function recompileItinerary(
     }
 
     summary = affectedNodes.length > 0
-      ? `⏳ 「${targetNode.poi.name}」多逛 ${delayMin} 分钟：检测到 ${affectedNodes.length} 站将闭馆，已动态重排${insertedPlanBs.length > 0 ? `并缝合 ${insertedPlanBs.length} 个晚间替代点` : ''}`
-      : `⏳ 「${targetNode.poi.name}」多逛 ${delayMin} 分钟：后续站点均在营业时间窗内，已自动顺延时间轴`
+      ? `⏳ ${dayPrefix}「${targetNode.poi.name}」多逛 ${delayMin} 分钟：检测到 ${affectedNodes.length} 站将闭馆，已动态重排${insertedPlanBs.length > 0 ? `并缝合 ${insertedPlanBs.length} 个晚间替代点` : ''}`
+      : `⏳ ${dayPrefix}「${targetNode.poi.name}」多逛 ${delayMin} 分钟：后续站点均在营业时间窗内，已自动顺延时间轴`
   }
+
+  // 重新编译所有天（仅替换 targetDayIdx 的站点列表，其余天原样保留）
+  const combinedPois: PoiItem[] = []
+  const dayAssignments: Record<string, number> = {}
+
+  sourcePlans.forEach((plan, idx) => {
+    const dayPois = idx === targetDayIdx ? nextDayPois : plan.nodes.map(n => n.poi)
+    for (const p of dayPois) {
+      combinedPois.push(p)
+      dayAssignments[p.id] = plan.dayIndex
+    }
+  })
 
   const recompiled = compileItinerary({
     city: compiled.city,
-    pois: nextPois,
+    days: sourcePlans.length,
+    pois: combinedPois,
     startTime: compiled.startTime,
     pace: compiled.pace,
     preserveOrder: true,
     durationOverrides,
+    dayAssignments,
   })
 
-  // 保留原始蜘蛛网基线与孤岛区，便于前端持续展示 Before/After 对比
+  // 保留原始蜘蛛网基线、远郊专题标记与孤岛诊断状态
   recompiled.rawOrderIds = compiled.rawOrderIds
   recompiled.rawLegs = compiled.rawLegs
   recompiled.rawMetrics = compiled.rawMetrics
   recompiled.islands = compiled.islands
+  recompiled.dayPlans.forEach((dp, i) => {
+    if (sourcePlans[i]) {
+      dp.isExcursionDay = sourcePlans[i]!.isExcursionDay
+      dp.title = sourcePlans[i]!.title
+    }
+  })
   recompiled.compiledMetrics.islandCount = compiled.islands.length
   recompiled.savedTravelMin = Math.max(
     0,

@@ -13,27 +13,34 @@ export default defineConfig({
   ],
   theme: {
     colors: {
-      night: {
-        950: '#050810',
-        900: '#070B14',
-        850: '#0B1120',
-        800: '#101829',
-        700: '#182238',
-        600: '#24314D',
+      paper: {
+        50: '#FAFAF9',
+        100: '#F5F5F4',
+        200: '#E7E5E4',
+        300: '#D6D3D1',
       },
-      amap: {
-        cyan: '#00D4FF',
-        blue: '#2563EB',
-        emerald: '#10B981',
-        amber: '#F59E0B',
-        crimson: '#F43F5E',
+      ink: {
+        950: '#09090B',
+        900: '#18181B',
+        700: '#3F3F46',
+        500: '#71717A',
+        400: '#A1A1AA',
+      },
+      editorial: {
+        cobalt: '#2563EB',
+        terracotta: '#EA580C',
+        sage: '#059669',
+        ochre: '#D97706',
+        crimson: '#DC2626',
+        plum: '#7C3AED',
       },
     },
   },
   shortcuts: {
-    'glass-panel': 'bg-night-850/88 backdrop-blur-md border border-white/8 shadow-2xl',
-    'glass-card': 'bg-night-800/80 border border-white/8 hover:border-amap-cyan/40 transition-all',
-    'btn-primary': 'bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-medium shadow-lg shadow-cyan-500/20 active:scale-98 transition-all cursor-pointer',
-    'btn-ghost': 'bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 active:scale-98 transition-all cursor-pointer',
+    'glass-panel': 'bg-white/92 backdrop-blur-xl border border-stone-900/[0.08] shadow-[0_14px_38px_-12px_rgba(15,23,42,0.16),0_2px_6px_-2px_rgba(15,23,42,0.06)]',
+    'glass-pill': 'bg-white/94 backdrop-blur-xl border border-stone-900/[0.08] shadow-[0_8px_24px_-8px_rgba(15,23,42,0.16),0_1px_4px_-1px_rgba(15,23,42,0.06)]',
+    'glass-card': 'bg-stone-50/90 border border-stone-900/[0.07] hover:border-stone-900/20 transition-all',
+    'btn-primary': 'bg-stone-900 hover:bg-stone-800 text-white font-medium shadow-[0_4px_14px_-4px_rgba(24,24,27,0.45)] active:scale-[0.98] transition-all cursor-pointer',
+    'btn-ghost': 'bg-stone-100/90 hover:bg-stone-200/80 text-stone-700 border border-stone-900/[0.08] active:scale-[0.98] transition-all cursor-pointer',
   },
 })

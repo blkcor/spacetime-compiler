@@ -63,10 +63,17 @@ export interface SpatialIsland {
   poi: PoiItem
   minTravelMinToCore: number
   reason: string
+  /** 非暴力诊断状态：retained=保留在行程中并高亮提示，parked=用户主动暂存备选池 */
+  status: 'retained' | 'parked'
+  /** 同日强行绕行的估算额外往返耗时（分钟） */
+  extraRoundTripMin: number
+  recommendedAction: 'split_day' | 'keep_today' | 'park'
 }
 
 export interface TimelineNode {
   poi: PoiItem
+  /** 所属天数（从 1 开始） */
+  dayIndex: number
   clusterId: string
   clusterColor: string
   arrivalMin: number
@@ -81,6 +88,19 @@ export interface TimelineNode {
   legToNext?: TravelLeg
   status: 'active' | 'affected' | 'replaced'
   affectedReason?: string
+  /** 是否为当日未剥离的远郊绕行点 */
+  isOutlierWarning?: boolean
+}
+
+export interface DayPlan {
+  dayIndex: number
+  title: string
+  themeColor: string
+  isExcursionDay: boolean
+  startTime: string
+  nodes: TimelineNode[]
+  clusters: MicroCluster[]
+  metrics: RouteMetrics
 }
 
 export interface RouteMetrics {
@@ -95,6 +115,8 @@ export interface RouteMetrics {
 export interface CompileRequest {
   city: string
   pois: PoiItem[]
+  /** 行程天数（1~7），默认 1 */
+  days?: number
   /** 出发时间 HH:MM，默认 09:30 */
   startTime?: string
   /** 节奏滑块：0 = 特种兵打卡，50 = 均衡，100 = 松弛感慢游 */
@@ -103,12 +125,19 @@ export interface CompileRequest {
   preserveOrder?: boolean
   /** 按 poi.id 覆盖停留时长（分钟） */
   durationOverrides?: Record<string, number>
-  /** 用户手动从孤岛区强制拉回的 poi.id 列表 */
+  /** 用户手动锁定必去的 poi.id 列表 */
+  mustVisitIds?: string[]
+  /** 用户主动移入“下次再去”备选池的 poi.id 列表 */
+  parkedIslandIds?: string[]
+  /** 兼容旧字段：用户手动从孤岛区强制拉回的 poi.id 列表 */
   includeIslandIds?: string[]
+  /** 按 poi.id 指定所属天数（1-based） */
+  dayAssignments?: Record<string, number>
 }
 
 export interface CompileResult {
   city: string
+  days: number
   startTime: string
   pace: number
   rawOrderIds: string[]
@@ -117,6 +146,9 @@ export interface CompileResult {
   compiledMetrics: RouteMetrics
   savedTravelMin: number
   clusters: MicroCluster[]
+  /** 按天拆分的编译结果（单日时长度为 1，多日时长度为实际天数） */
+  dayPlans: DayPlan[]
+  /** 所有天数展平后的节点列表，兼容原有调用方 */
   nodes: TimelineNode[]
   islands: SpatialIsland[]
   compileTimeMs: number
@@ -127,7 +159,9 @@ export type ChaosEventType = 'rain' | 'delay' | 'crowded'
 
 export interface ChaosEvent {
   type: ChaosEventType
-  /** 当前所处站点索引（从 0 开始），突发事件从此站或之后生效 */
+  /** 指定突发事件作用于哪一天（1-based），默认第 1 天 */
+  dayIndex?: number
+  /** 当前所处站点索引（在该天内从 0 开始），突发事件从此站或之后生效 */
   activeNodeIndex?: number
   /** 指定受影响的站点 ID（用于爆满或延误指定站点） */
   targetPoiId?: string
@@ -160,6 +194,7 @@ export interface PresetScenario {
   title: string
   subtitle: string
   city: string
+  days?: number
   tag: string
   startTime: string
   pace: number
@@ -168,16 +203,29 @@ export interface PresetScenario {
   planBPool: PoiItem[]
 }
 
+export interface ClarificationSelection {
+  days?: number
+  pace?: number
+  anchors?: string[]
+  companion?: string
+  preferences?: string[]
+  /** 用户在澄清卡中手动补充或纠正的自由文案 */
+  extraNote?: string
+}
+
 export interface ParseRequest {
   text?: string
   /** 截图 DataURL / base64（配置 OpenAI Key 时走 VLM 多模态解析） */
   imageDataUrl?: string
   cityHint?: string
+  daysHint?: number
   presetId?: string
+  clarification?: ClarificationSelection
 }
 
 export interface ParseResult {
   city: string
+  days: number
   startTime: string
   pace: number
   pois: PoiItem[]
@@ -186,3 +234,108 @@ export interface ParseResult {
   parserSource: 'openai' | 'preset' | 'local_rules'
   amapSource: 'amap_mcp' | 'local_dataset'
 }
+
+export interface ClarifyOption {
+  id: string
+  label: string
+  hint?: string
+  poiName?: string
+}
+
+export interface ClarifyGroup {
+  id: 'companion' | 'anchors' | 'preferences'
+  title: string
+  multiSelect: boolean
+  options: ClarifyOption[]
+}
+
+export interface ClarifyRequest {
+  text: string
+  mode?: 'clarify' | 'rewrite'
+}
+
+export interface ClarifyResult {
+  needsClarification: boolean
+  city: string
+  days: number
+  /** 用户原话中是否已明确指定天数（为 true 时澄清卡不再重复要求选天数） */
+  daysExplicit: boolean
+  /** 用户原话中是否已明确指定节奏 */
+  paceExplicit: boolean
+  startTime: string
+  pace: number
+  reason: string
+  groups: ClarifyGroup[]
+  suggestedPrompt: string
+  source: 'openai' | 'local_rules'
+}
+
+export interface RefineMessage {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  changes?: string[]
+}
+
+export interface RefineRequest {
+  instruction: string
+  city: string
+  days: number
+  startTime: string
+  pace: number
+  currentPois: PoiItem[]
+  history?: Array<{ role: 'user' | 'assistant'; text: string }>
+}
+
+export interface RefineResult {
+  reply: string
+  changes: string[]
+  city: string
+  days: number
+  startTime: string
+  pace: number
+  pois: PoiItem[]
+  compiled: CompileResult
+  amapSource: 'amap_mcp' | 'local_dataset'
+  parserSource: 'openai' | 'local_rules'
+}
+
+export type CompileStreamEvent =
+  | {
+    type: 'stage'
+    stage: 'intent' | 'align' | 'compile'
+    message: string
+    progress: number
+  }
+  | {
+    type: 'intent'
+    city: string
+    days: number
+    startTime: string
+    pace: number
+    candidateCount: number
+    candidateNames: string[]
+    parserSource: ParseResult['parserSource']
+  }
+  | {
+    type: 'poi_aligned'
+    index: number
+    total: number
+    poi: PoiItem
+    source: 'amap_mcp' | 'local_dataset'
+  }
+  | {
+    type: 'poi_missed'
+    index: number
+    total: number
+    name: string
+  }
+  | {
+    type: 'complete'
+    parsed: ParseResult
+    compiled: CompileResult
+  }
+  | {
+    type: 'error'
+    message: string
+  }

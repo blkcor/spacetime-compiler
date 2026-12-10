@@ -7,6 +7,7 @@ export default defineEventHandler(() => {
       title: s.title,
       subtitle: s.subtitle,
       city: s.city,
+      days: s.days ?? 1,
       tag: s.tag,
       startTime: s.startTime,
       pace: s.pace,

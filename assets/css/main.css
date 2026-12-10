@@ -1,18 +1,34 @@
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+:root {
+  color-scheme: light;
+}
+
 html, body, #__nuxt {
   margin: 0;
   padding: 0;
   width: 100%;
   height: 100%;
-  background-color: #050810;
-  color: #e2e8f0;
+  background-color: #F4F3EF;
+  color: #18181B;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
 
-/* 高德暗夜风瓦片滤镜（无 JS Key 降级模式时将标准底图渲染为深蓝暗夜指挥台风格） */
-.amap-dark-tiles {
-  filter: invert(100%) hue-rotate(192deg) brightness(86%) contrast(94%) saturate(135%);
+button, input, select, textarea {
+  font-family: inherit;
+  color: inherit;
+  background-color: transparent;
+  border: 0;
+  margin: 0;
+}
+
+/* 浅色旅行杂志风格底图微调（降级 Leaflet 模式下使标准底图呈现柔和纸感灰白） */
+.amap-editorial-tiles {
+  filter: saturate(68%) brightness(103%) contrast(95%);
 }
 
 ::-webkit-scrollbar {
@@ -20,18 +36,18 @@ html, body, #__nuxt {
   height: 5px;
 }
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.4);
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
+  background: rgba(24, 24, 27, 0.14);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 212, 255, 0.45);
+  background: rgba(24, 24, 27, 0.28);
 }
 
 .leaflet-container {
-  background: #070B14 !important;
+  background: #F4F3EF !important;
   font-family: inherit !important;
 }
 
@@ -52,18 +68,40 @@ html, body, #__nuxt {
 
 @keyframes stc-pulse-red {
   0%, 100% {
-    filter: drop-shadow(0 0 0 rgba(244, 63, 94, 0.7));
+    filter: drop-shadow(0 2px 6px rgba(220, 38, 38, 0.35));
   }
   50% {
-    filter: drop-shadow(0 0 14px rgba(244, 63, 94, 1));
+    filter: drop-shadow(0 0 12px rgba(220, 38, 38, 0.7));
   }
 }
 
 .stc-marker-pulse-red {
-  animation: stc-pulse-red 1.3s ease-in-out infinite;
+  animation: stc-pulse-red 1.4s ease-in-out infinite;
+}
+
+/* 地图精简标注：hover 或激活时优雅展示站名气泡，消除密集重叠 */
+.stc-marker-wrap {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stc-marker-wrap:hover {
+  transform: translate(-15px, -15px) scale(1.06) !important;
+  z-index: 400 !important;
+}
+
+.stc-marker-label-hover {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-4px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.stc-marker-wrap:hover .stc-marker-label-hover,
+.stc-marker-active .stc-marker-label-hover {
+  opacity: 1;
+  transform: translateX(0);
 }
 
 .stc-marker-active {
-  transform: translate(-14px, -14px) scale(1.08) !important;
-  transition: transform 0.2s ease;
+  transform: translate(-15px, -15px) scale(1.08) !important;
 }

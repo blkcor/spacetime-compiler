@@ -26,7 +26,7 @@ export default defineNuxtConfig({
       title: '物理时空编译器 · Space-Time Compiler',
       meta: [
         { name: 'viewport', content: 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no' },
-        { name: 'theme-color', content: '#070B14' },
+        { name: 'theme-color', content: '#F4F3EF' },
       ],
     },
   },

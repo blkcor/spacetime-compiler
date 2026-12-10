@@ -2,22 +2,26 @@ import type * as LeafletNS from 'leaflet'
 import type {
   AffectedNodeRecord,
   CompileResult,
+  GeoPoint,
   PoiItem,
   SeverityLevel,
+  TransportMode,
 } from '~/shared/types/itinerary'
 
 export interface MapRenderPayload {
   compiled: CompileResult | null
   rawPois: PoiItem[]
   compareMode: 'spiderweb' | 'compiled'
+  activeDayIndex: number
   activeNodeIndex: number
   affectedNodes: AffectedNodeRecord[]
+  streamingPois?: PoiItem[]
 }
 
 const SEVERITY_COLORS: Record<SeverityLevel, string> = {
-  smooth: '#10B981',
-  moderate: '#F59E0B',
-  congested: '#F43F5E',
+  smooth: '#059669',
+  moderate: '#D97706',
+  congested: '#DC2626',
 }
 
 function escapeHtml(text: string): string {
@@ -37,40 +41,70 @@ function buildMarkerHtml(options: {
   conflict?: boolean
   dimmed?: boolean
   island?: boolean
+  outlierWarn?: boolean
+  mustVisit?: boolean
   hideLabel?: boolean
+  hoverOnlyLabel?: boolean
+  streaming?: boolean
 }) {
-  const { label, name, color, active, isPlanB, conflict, dimmed, island, hideLabel } = options
+  const {
+    label,
+    name,
+    color,
+    active,
+    isPlanB,
+    conflict,
+    dimmed,
+    island,
+    outlierWarn,
+    mustVisit,
+    hideLabel,
+    hoverOnlyLabel,
+    streaming,
+  } = options
+
   const ringClass = conflict
     ? 'stc-marker-pulse-red'
-    : active
+    : active || streaming
       ? 'stc-marker-active'
       : ''
-  const opacity = dimmed ? 'opacity:0.45;' : ''
+  const opacity = dimmed ? 'opacity:0.46;' : ''
   const bg = conflict
-    ? '#F43F5E'
+    ? '#DC2626'
     : island
-      ? '#475569'
+      ? '#71717A'
       : isPlanB
-        ? '#A855F7'
+        ? '#7C3AED'
         : color
 
   const badge = isPlanB
-    ? '<span style="margin-left:4px;padding:0 4px;border-radius:4px;background:#A855F7;color:#fff;font-size:9px;font-weight:700;">Plan B</span>'
+    ? '<span style="margin-left:5px;padding:1px 5px;border-radius:999px;background:#7C3AED;color:#fff;font-size:9px;font-weight:700;">Plan B</span>'
     : island
-      ? '<span style="margin-left:4px;padding:0 4px;border-radius:4px;background:#F43F5E;color:#fff;font-size:9px;font-weight:700;">孤岛</span>'
+      ? '<span style="margin-left:5px;padding:1px 5px;border-radius:999px;background:#71717A;color:#fff;font-size:9px;font-weight:600;">备选</span>'
       : conflict
-        ? '<span style="margin-left:4px;padding:0 4px;border-radius:4px;background:#F43F5E;color:#fff;font-size:9px;font-weight:700;">闭馆</span>'
-        : dimmed
-          ? '<span style="margin-left:4px;padding:0 4px;border-radius:4px;background:#64748B;color:#fff;font-size:9px;">置灰</span>'
-          : ''
+        ? '<span style="margin-left:5px;padding:1px 5px;border-radius:999px;background:#DC2626;color:#fff;font-size:9px;font-weight:700;">闭馆</span>'
+        : outlierWarn
+          ? '<span style="margin-left:5px;padding:1px 5px;border-radius:999px;background:#FEF3C7;border:1px solid #F59E0B;color:#92400E;font-size:9px;font-weight:700;">远郊</span>'
+          : mustVisit
+            ? '<span style="margin-left:5px;padding:1px 5px;border-radius:999px;background:#EFF6FF;border:1px solid #93C5FD;color:#1D4ED8;font-size:9px;font-weight:700;">必去</span>'
+            : dimmed
+              ? '<span style="margin-left:5px;padding:1px 5px;border-radius:999px;background:#E4E4E7;color:#52525B;font-size:9px;">已换</span>'
+              : ''
 
+  const labelVisibilityClass = hoverOnlyLabel && !active ? 'stc-marker-label-hover' : ''
   const labelChip = hideLabel
     ? ''
-    : `<div style="padding:3px 8px;border-radius:8px;background:rgba(7,11,20,0.88);border:1px solid ${active ? color : 'rgba(255,255,255,0.14)'};color:${dimmed ? '#94a3b8' : '#f1f5f9'};font-size:11px;font-weight:600;backdrop-filter:blur(6px);box-shadow:0 4px 12px rgba(0,0,0,0.45);${dimmed ? 'text-decoration:line-through;' : ''}">${escapeHtml(name)}${badge}</div>`
+    : `<div class="${labelVisibilityClass}" style="padding:4px 9px;border-radius:999px;background:rgba(255,255,255,0.96);border:1px solid ${active || streaming ? color : 'rgba(24,24,27,0.12)'};color:${dimmed ? '#71717A' : '#18181B'};font-size:11px;font-weight:600;box-shadow:0 4px 14px -2px rgba(15,23,42,0.16);${dimmed && !island ? 'text-decoration:line-through;' : ''}">${escapeHtml(name)}${badge}</div>`
+
+  const fontSize = label.length > 2 ? '10px' : '11px'
+  const pillWidth = label.length > 2 ? '34px' : '28px'
+  const shadow = active
+    ? `0 0 0 4px ${bg}2e, 0 4px 12px rgba(15,23,42,0.28)`
+    : '0 3px 10px rgba(15,23,42,0.22)'
 
   return `
-    <div class="stc-marker-wrap ${ringClass}" style="display:flex;align-items:center;gap:6px;transform:translate(-14px,-14px);white-space:nowrap;${opacity}">
-      <div style="width:28px;height:28px;border-radius:999px;background:${bg};border:2px solid #050810;box-shadow:0 0 14px ${bg}88;display:flex;align-items:center;justify-content:center;color:#050810;font-weight:800;font-size:12px;flex-shrink:0;">
+    <div class="stc-marker-wrap ${ringClass}" style="display:flex;align-items:center;gap:6px;transform:translate(-15px,-15px);white-space:nowrap;${opacity}">
+      <div style="min-width:${pillWidth};height:28px;padding:0 5px;border-radius:999px;background:${bg};border:2.5px solid #ffffff;box-shadow:${shadow};display:flex;align-items:center;justify-content:center;color:#ffffff;font-weight:700;font-size:${fontSize};flex-shrink:0;letter-spacing:-0.01em;">
         ${escapeHtml(label)}
       </div>
       ${labelChip}
@@ -80,10 +114,36 @@ function buildMarkerHtml(options: {
 
 function buildLegBadgeHtml(text: string, color: string) {
   return `
-    <div style="transform:translate(-50%,-50%);padding:2px 6px;border-radius:999px;background:rgba(7,11,20,0.92);border:1px solid ${color}88;color:${color};font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.5);">
+    <div style="transform:translate(-50%,-50%);padding:2px 7px;border-radius:999px;background:rgba(255,255,255,0.95);border:1px solid ${color}55;color:${color};font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 2px 8px rgba(15,23,42,0.12);">
       ${escapeHtml(text)}
     </div>
   `
+}
+
+/** 构造平滑微弧线（真实道路折线返回前或无 Key 时的优雅过渡路径，避免僵硬直线） */
+function buildSmoothArc(from: GeoPoint, to: GeoPoint): [number, number][] {
+  const dx = to.lng - from.lng
+  const dy = to.lat - from.lat
+  const dist = Math.hypot(dx, dy)
+  if (dist < 0.002) {
+    return [[from.lng, from.lat], [to.lng, to.lat]]
+  }
+  const midLng = (from.lng + to.lng) / 2 - dy * 0.08
+  const midLat = (from.lat + to.lat) / 2 + dx * 0.08
+  const pts: [number, number][] = []
+  const steps = 14
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps
+    const inv = 1 - t
+    const lng = inv * inv * from.lng + 2 * inv * t * midLng + t * t * to.lng
+    const lat = inv * inv * from.lat + 2 * inv * t * midLat + t * t * to.lat
+    pts.push([lng, lat])
+  }
+  return pts
+}
+
+function segKey(from: GeoPoint, to: GeoPoint, mode: TransportMode): string {
+  return `${mode}:${from.lng.toFixed(4)},${from.lat.toFixed(4)}->${to.lng.toFixed(4)},${to.lat.toFixed(4)}`
 }
 
 const MODE_LABELS: Record<string, string> = {
@@ -94,19 +154,17 @@ const MODE_LABELS: Record<string, string> = {
 
 export function useAmapMap(
   containerRef: Ref<HTMLElement | null>,
-  onSelectNode?: (index: number) => void,
+  onSelectNode?: (index: number, dayIndex?: number) => void,
   options?: { compact?: boolean },
 ) {
   const config = useRuntimeConfig()
   const engineMode = ref<'amap' | 'leaflet'>('leaflet')
   const mapReady = ref(false)
 
-  // Leaflet 实例与图层组
   let L: typeof LeafletNS | null = null
   let leafletMap: LeafletNS.Map | null = null
   let leafletLayerGroup: LeafletNS.LayerGroup | null = null
 
-  // 高德 JS API 2.0 实例（按需加载）
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let AMapNS: any = null
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -114,6 +172,10 @@ export function useAmapMap(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let amapOverlays: any[] = []
 
+  // 客户端真实道路折线缓存（异步拉取高德道路轨迹，0ms 阻塞编译）
+  const roadPathCache = new Map<string, [number, number][]>()
+  const pendingSegKeys = new Set<string>()
+  let lastPayload: MapRenderPayload | null = null
   let lastFitSignature = ''
 
   async function initMap() {
@@ -136,24 +198,23 @@ export function useAmapMap(
           plugins: ['AMap.Scale'],
         })
         amapInstance = new AMapNS.Map(containerRef.value, {
-          zoom: 12,
-          center: [121.4737, 31.2304],
-          mapStyle: 'amap://styles/darkblue',
+          zoom: 5,
+          center: [108.9402, 34.3416],
+          mapStyle: 'amap://styles/whitesmoke',
           viewMode: '2D',
         })
         engineMode.value = 'amap'
         mapReady.value = true
         return
       } catch {
-        // 加载真实高德 JS API 失败时自动回退暗夜 Leaflet 降级模式
+        // 加载真实高德 JS API 失败时自动回退浅色杂志风 Leaflet 降级模式
       }
     }
 
-    // 无 Key 降级模式：Leaflet + 高德 GCJ-02 瓦片 + 暗夜指挥台滤镜（零偏移）
     L = await import('leaflet')
     leafletMap = L.map(containerRef.value, {
-      center: [31.2304, 121.4737],
-      zoom: 12,
+      center: [34.3416, 108.9402],
+      zoom: 5,
       zoomControl: false,
       attributionControl: false,
     })
@@ -164,7 +225,7 @@ export function useAmapMap(
         subdomains: ['1', '2', '3', '4'],
         maxZoom: 18,
         minZoom: 4,
-        className: 'amap-dark-tiles',
+        className: 'amap-editorial-tiles',
       },
     ).addTo(leafletMap)
 
@@ -173,13 +234,67 @@ export function useAmapMap(
     mapReady.value = true
   }
 
-  function renderMap(payload: MapRenderPayload) {
+  /** 异步请求当前展示路段的真实高德道路折线，返回后无缝贴路重绘 */
+  async function hydrateRoadGeometries(payload: MapRenderPayload) {
+    if (!payload.compiled || payload.compareMode !== 'compiled') return
+    const isOverview = payload.compiled.days > 1 && payload.activeDayIndex === 0
+    const targetPlans = isOverview
+      ? payload.compiled.dayPlans
+      : payload.compiled.dayPlans.filter(dp => dp.dayIndex === (payload.activeDayIndex || 1))
+
+    const missing: Array<{ key: string; from: GeoPoint; to: GeoPoint; mode: TransportMode }> = []
+    for (const plan of targetPlans) {
+      for (let i = 0; i < plan.nodes.length - 1; i++) {
+        const curr = plan.nodes[i]!
+        const next = plan.nodes[i + 1]!
+        const mode: TransportMode = curr.legToNext?.mode ?? 'drive'
+        const key = segKey(curr.poi.location, next.poi.location, mode)
+        if (!roadPathCache.has(key) && !pendingSegKeys.has(key)) {
+          pendingSegKeys.add(key)
+          missing.push({ key, from: curr.poi.location, to: next.poi.location, mode })
+        }
+      }
+    }
+
+    if (missing.length === 0) return
+
+    try {
+      const res = await $fetch<{ paths: Record<string, [number, number][]> }>('/api/route-geometry', {
+        method: 'POST',
+        body: { segments: missing },
+      })
+      let updated = false
+      for (const [k, path] of Object.entries(res.paths || {})) {
+        if (Array.isArray(path) && path.length >= 2) {
+          roadPathCache.set(k, path)
+          updated = true
+        }
+      }
+      if (updated && lastPayload && mapReady.value) {
+        drawCurrent(lastPayload)
+      }
+    } catch {
+      // 静默保留平滑微弧线
+    } finally {
+      for (const m of missing) {
+        pendingSegKeys.delete(m.key)
+      }
+    }
+  }
+
+  function drawCurrent(payload: MapRenderPayload) {
     if (!mapReady.value) return
     if (engineMode.value === 'amap' && amapInstance && AMapNS) {
       renderOnAmap(payload)
     } else if (leafletMap && leafletLayerGroup && L) {
       renderOnLeaflet(payload)
     }
+  }
+
+  function renderMap(payload: MapRenderPayload) {
+    lastPayload = payload
+    drawCurrent(payload)
+    void hydrateRoadGeometries(payload)
   }
 
   function focusOnPoi(poi: PoiItem) {
@@ -193,24 +308,75 @@ export function useAmapMap(
     }
   }
 
+  function getLegPathLngLat(from: GeoPoint, to: GeoPoint, mode: TransportMode): [number, number][] {
+    const key = segKey(from, to, mode)
+    return roadPathCache.get(key) ?? buildSmoothArc(from, to)
+  }
+
+  function getPathMidpointLngLat(path: [number, number][]): [number, number] {
+    return path[Math.floor(path.length / 2)] ?? path[0]!
+  }
+
   function renderOnLeaflet(payload: MapRenderPayload) {
     if (!L || !leafletMap || !leafletLayerGroup) return
     leafletLayerGroup.clearLayers()
 
-    const { compiled, rawPois, compareMode, activeNodeIndex, affectedNodes } = payload
+    const { compiled, rawPois, compareMode, activeDayIndex, activeNodeIndex, affectedNodes, streamingPois } = payload
     const boundsCoords: [number, number][] = []
 
+    // 0. 流式编译实时落点
+    if (streamingPois && streamingPois.length > 0) {
+      const coords: [number, number][] = streamingPois.map(p => [p.location.lat, p.location.lng])
+      coords.forEach(c => boundsCoords.push(c))
+
+      if (coords.length >= 2) {
+        L.polyline(coords, {
+          color: '#2563EB',
+          weight: 2.5,
+          opacity: 0.5,
+          dashArray: '6 8',
+          className: 'stc-spiderweb-line',
+        }).addTo(leafletLayerGroup)
+      }
+
+      streamingPois.forEach((poi, idx) => {
+        const icon = L!.divIcon({
+          className: 'stc-leaflet-div-icon',
+          html: buildMarkerHtml({
+            label: String(idx + 1),
+            name: poi.name,
+            color: '#2563EB',
+            streaming: true,
+            mustVisit: poi.mustVisit,
+          }),
+          iconSize: [0, 0],
+        })
+        L!.marker([poi.location.lat, poi.location.lng], { icon, zIndexOffset: 200 }).addTo(leafletLayerGroup!)
+      })
+
+      const sig = `stream:${streamingPois.map(p => p.id).join(',')}`
+      if (boundsCoords.length > 0 && sig !== lastFitSignature) {
+        lastFitSignature = sig
+        leafletMap.fitBounds(
+          L.latLngBounds(boundsCoords),
+          options?.compact
+            ? { padding: [28, 28], maxZoom: 13 }
+            : { paddingTopLeft: [390, 90], paddingBottomRight: [80, 220], maxZoom: 13 },
+        )
+      }
+      return
+    }
+
     if (compareMode === 'spiderweb') {
-      // 编译前：按原始乱序虚线直连（刺眼洋红蜘蛛网）
       const coords: [number, number][] = rawPois.map(p => [p.location.lat, p.location.lng])
       coords.forEach(c => boundsCoords.push(c))
 
       if (coords.length >= 2) {
         L.polyline(coords, {
-          color: '#F43F5E',
+          color: '#DC2626',
           weight: 2.5,
-          opacity: 0.85,
-          dashArray: '8 8',
+          opacity: 0.78,
+          dashArray: '7 7',
           className: 'stc-spiderweb-line',
         }).addTo(leafletLayerGroup)
       }
@@ -221,65 +387,87 @@ export function useAmapMap(
           html: buildMarkerHtml({
             label: String(idx + 1),
             name: poi.name,
-            color: '#F43F5E',
+            color: '#DC2626',
+            hideLabel: Boolean(options?.compact),
+            hoverOnlyLabel: rawPois.length > 6 && idx !== 0 && idx !== rawPois.length - 1,
           }),
           iconSize: [0, 0],
         })
         L!.marker([poi.location.lat, poi.location.lng], { icon }).addTo(leafletLayerGroup!)
       })
     } else if (compiled) {
-      // 编译后：微商圈范围光晕 + 分级顺路折线 + 序号节点 + 孤岛点 + 突发置灰点
-      for (const cluster of compiled.clusters) {
-        const clusterPois = compiled.nodes
-          .filter(n => n.clusterId === cluster.id)
-          .map(n => n.poi)
-        if (clusterPois.length > 0) {
-          L.circle([cluster.center.lat, cluster.center.lng], {
-            radius: Math.max(1200, clusterPois.length * 650),
-            color: cluster.color,
-            weight: 1,
-            opacity: 0.35,
-            fillColor: cluster.color,
-            fillOpacity: 0.08,
-            dashArray: '4 6',
-          }).addTo(leafletLayerGroup)
+      const isMultiDay = compiled.days > 1
+      const isOverview = isMultiDay && activeDayIndex === 0
+      const targetPlans = isOverview
+        ? compiled.dayPlans
+        : compiled.dayPlans.filter(dp => dp.dayIndex === (activeDayIndex || 1))
+      const totalRenderedStops = targetPlans.reduce((s, p) => s + p.nodes.length, 0)
+
+      // 1. 淡化其他天参考点
+      if (isMultiDay && !isOverview) {
+        for (const otherPlan of compiled.dayPlans) {
+          if (otherPlan.dayIndex === activeDayIndex) continue
+          otherPlan.nodes.forEach((node, idx) => {
+            const icon = L!.divIcon({
+              className: 'stc-leaflet-div-icon',
+              html: buildMarkerHtml({
+                label: `D${otherPlan.dayIndex}`,
+                name: node.poi.name,
+                color: otherPlan.themeColor,
+                dimmed: true,
+                hoverOnlyLabel: true,
+                hideLabel: Boolean(options?.compact),
+              }),
+              iconSize: [0, 0],
+            })
+            const marker = L!.marker([node.poi.location.lat, node.poi.location.lng], {
+              icon,
+              zIndexOffset: -40,
+            }).addTo(leafletLayerGroup!)
+            marker.on('click', () => onSelectNode?.(idx, otherPlan.dayIndex))
+          })
         }
       }
 
-      // 孤岛点（灰暗标记 + 到首个核心点的警示虚线）
-      const firstCore = compiled.nodes[0]?.poi
-      for (const island of compiled.islands) {
-        const p = island.poi
-        boundsCoords.push([p.location.lat, p.location.lng])
-        if (firstCore) {
-          L.polyline(
-            [
-              [p.location.lat, p.location.lng],
-              [firstCore.location.lat, firstCore.location.lng],
-            ],
-            {
-              color: '#F43F5E',
-              weight: 1.5,
-              opacity: 0.45,
-              dashArray: '4 8',
-            },
-          ).addTo(leafletLayerGroup)
+      // 2. 柔和微商圈范围光晕
+      for (const plan of targetPlans) {
+        for (const cluster of plan.clusters) {
+          const clusterPois = plan.nodes.filter(n => n.clusterId === cluster.id).map(n => n.poi)
+          if (clusterPois.length > 1) {
+            const ringColor = isOverview ? plan.themeColor : cluster.color
+            L.circle([cluster.center.lat, cluster.center.lng], {
+              radius: Math.max(1100, clusterPois.length * 600),
+              color: ringColor,
+              weight: 1,
+              opacity: 0.25,
+              fillColor: ringColor,
+              fillOpacity: 0.06,
+              dashArray: '4 6',
+            }).addTo(leafletLayerGroup)
+          }
         }
+      }
+
+      // 3. 暂存备选池站点
+      const parkedIslands = compiled.islands.filter(i => i.status === 'parked')
+      for (const island of parkedIslands) {
+        const p = island.poi
         const icon = L.divIcon({
           className: 'stc-leaflet-div-icon',
           html: buildMarkerHtml({
-            label: '!',
+            label: '备',
             name: p.name,
-            color: '#64748B',
+            color: '#71717A',
             island: true,
             dimmed: true,
+            hideLabel: Boolean(options?.compact),
           }),
           iconSize: [0, 0],
         })
-        L.marker([p.location.lat, p.location.lng], { icon }).addTo(leafletLayerGroup)
+        L.marker([p.location.lat, p.location.lng], { icon, zIndexOffset: -20 }).addTo(leafletLayerGroup)
       }
 
-      // 突发事件被置灰节点
+      // 4. 突发置灰节点
       for (const affected of affectedNodes) {
         const p = affected.poi
         const icon = L.divIcon({
@@ -287,71 +475,98 @@ export function useAmapMap(
           html: buildMarkerHtml({
             label: '×',
             name: p.name,
-            color: '#64748B',
+            color: '#71717A',
             dimmed: true,
+            hideLabel: Boolean(options?.compact),
           }),
           iconSize: [0, 0],
         })
         L.marker([p.location.lat, p.location.lng], { icon, zIndexOffset: -50 }).addTo(leafletLayerGroup)
       }
 
-      // 顺路通勤线段与耗时胶囊
-      for (let i = 0; i < compiled.nodes.length - 1; i++) {
-        const curr = compiled.nodes[i]!
-        const next = compiled.nodes[i + 1]!
-        const leg = curr.legToNext
-        const color = leg ? SEVERITY_COLORS[leg.severity] : '#00D4FF'
+      // 5. 真实贴路路线（带白色描边外框，Apple Maps 层次感）+ 耗时胶囊 + 精简站点
+      for (const plan of targetPlans) {
+        for (let i = 0; i < plan.nodes.length - 1; i++) {
+          const curr = plan.nodes[i]!
+          const next = plan.nodes[i + 1]!
+          const leg = curr.legToNext
+          const mode: TransportMode = leg?.mode ?? 'drive'
+          const color = isOverview
+            ? plan.themeColor
+            : (leg ? SEVERITY_COLORS[leg.severity] : plan.themeColor)
 
-        L.polyline(
-          [
-            [curr.poi.location.lat, curr.poi.location.lng],
-            [next.poi.location.lat, next.poi.location.lng],
-          ],
-          {
-            color,
-            weight: leg?.severity === 'congested' ? 4.5 : 3.5,
+          const pathLngLat = getLegPathLngLat(curr.poi.location, next.poi.location, mode)
+          const pathLatLng: [number, number][] = pathLngLat.map(([lng, lat]) => [lat, lng])
+
+          // 白色外描边（让彩色路线在浅色地图上极度锐利通透）
+          L.polyline(pathLatLng, {
+            color: '#ffffff',
+            weight: leg?.severity === 'congested' ? 8 : 7,
             opacity: 0.92,
-          },
-        ).addTo(leafletLayerGroup)
+            lineCap: 'round',
+            lineJoin: 'round',
+          }).addTo(leafletLayerGroup)
 
-        if (leg) {
-          const midLat = (curr.poi.location.lat + next.poi.location.lat) / 2
-          const midLng = (curr.poi.location.lng + next.poi.location.lng) / 2
-          const badgeIcon = L.divIcon({
+          L.polyline(pathLatLng, {
+            color,
+            weight: leg?.severity === 'congested' ? 4.5 : 4,
+            opacity: 0.94,
+            lineCap: 'round',
+            lineJoin: 'round',
+          }).addTo(leafletLayerGroup)
+
+          if (leg && leg.distanceMeters >= 650 && !options?.compact && !isOverview) {
+            const [midLng, midLat] = getPathMidpointLngLat(pathLngLat)
+            const badgeIcon = L.divIcon({
+              className: 'stc-leaflet-div-icon',
+              html: buildLegBadgeHtml(`${leg.durationMin}m ${MODE_LABELS[leg.mode] || ''}`, color),
+              iconSize: [0, 0],
+            })
+            L.marker([midLat, midLng], { icon: badgeIcon, interactive: false }).addTo(leafletLayerGroup)
+          }
+        }
+
+        plan.nodes.forEach((node, idx) => {
+          boundsCoords.push([node.poi.location.lat, node.poi.location.lng])
+          const isCurrentActive = (!isOverview && idx === activeNodeIndex)
+            || (isOverview && plan.dayIndex === 1 && idx === activeNodeIndex)
+          const markerColor = isMultiDay ? plan.themeColor : node.clusterColor
+          const label = isOverview ? `D${plan.dayIndex}-${idx + 1}` : String(idx + 1)
+
+          // 智能减负：点数较多时非重点站点悬停展开气泡，消除市区标签打架
+          const shouldHoverOnly = totalRenderedStops > 6
+            && !isCurrentActive
+            && !node.poi.isPlanB
+            && !node.closedConflict
+            && !node.isOutlierWarning
+            && idx !== 0
+
+          const icon = L!.divIcon({
             className: 'stc-leaflet-div-icon',
-            html: buildLegBadgeHtml(`${leg.durationMin}m ${MODE_LABELS[leg.mode] || ''}`, color),
+            html: buildMarkerHtml({
+              label,
+              name: node.poi.name,
+              color: markerColor,
+              active: isCurrentActive,
+              isPlanB: node.poi.isPlanB,
+              conflict: node.closedConflict,
+              outlierWarn: node.isOutlierWarning,
+              mustVisit: node.poi.mustVisit,
+              hideLabel: Boolean(options?.compact && !isCurrentActive),
+              hoverOnlyLabel: shouldHoverOnly,
+            }),
             iconSize: [0, 0],
           })
-          L.marker([midLat, midLng], { icon: badgeIcon, interactive: false }).addTo(leafletLayerGroup)
-        }
-      }
-
-      // 编译后核心站点
-      compiled.nodes.forEach((node, idx) => {
-        boundsCoords.push([node.poi.location.lat, node.poi.location.lng])
-        const icon = L!.divIcon({
-          className: 'stc-leaflet-div-icon',
-          html: buildMarkerHtml({
-            label: String(idx + 1),
-            name: node.poi.name,
-            color: node.clusterColor,
-            active: idx === activeNodeIndex,
-            isPlanB: node.poi.isPlanB,
-            conflict: node.closedConflict,
-            hideLabel: Boolean(options?.compact && idx !== activeNodeIndex),
-          }),
-          iconSize: [0, 0],
+          const marker = L!.marker([node.poi.location.lat, node.poi.location.lng], {
+            icon,
+            zIndexOffset: isCurrentActive ? 350 : 100 + plan.dayIndex * 10,
+          }).addTo(leafletLayerGroup!)
+          marker.on('click', () => onSelectNode?.(idx, plan.dayIndex))
         })
-        const marker = L!.marker([node.poi.location.lat, node.poi.location.lng], {
-          icon,
-          zIndexOffset: idx === activeNodeIndex ? 300 : 100,
-        }).addTo(leafletLayerGroup!)
-        marker.on('click', () => onSelectNode?.(idx))
-      })
+      }
     }
 
-    // 仅在城市、对比模式或站点集合变化时自动 fitBounds，避免用户拖动/选中站点时跳视野
-    const sig = `${compiled?.city ?? ''}:${compareMode}:${rawPois.map(p => p.id).join(',')}:${compiled?.nodes.map(n => n.poi.id).join(',') ?? ''}`
+    const sig = `${compiled?.city ?? ''}:${compiled?.days ?? 1}:${activeDayIndex}:${compareMode}:${compiled?.nodes.map(n => n.poi.id).join(',') ?? ''}`
     if (boundsCoords.length > 0 && sig !== lastFitSignature) {
       lastFitSignature = sig
       const bounds = L.latLngBounds(boundsCoords)
@@ -359,7 +574,7 @@ export function useAmapMap(
         bounds,
         options?.compact
           ? { padding: [28, 28], maxZoom: 14 }
-          : { paddingTopLeft: [360, 100], paddingBottomRight: [350, 230], maxZoom: 14 },
+          : { paddingTopLeft: [390, 96], paddingBottomRight: [140, 235], maxZoom: 14 },
       )
     }
   }
@@ -371,10 +586,49 @@ export function useAmapMap(
       amapOverlays = []
     }
 
-    const { compiled, rawPois, compareMode, activeNodeIndex, affectedNodes } = payload
+    const { compiled, rawPois, compareMode, activeDayIndex, activeNodeIndex, affectedNodes, streamingPois } = payload
     const addOverlay = (ov: unknown) => {
       amapOverlays.push(ov)
       amapInstance.add(ov)
+    }
+
+    // 0. 流式编译实时落点
+    if (streamingPois && streamingPois.length > 0) {
+      const path = streamingPois.map(p => [p.location.lng, p.location.lat])
+      if (path.length >= 2) {
+        addOverlay(new AMapNS.Polyline({
+          path,
+          strokeColor: '#2563EB',
+          strokeWeight: 2.5,
+          strokeOpacity: 0.55,
+          strokeStyle: 'dashed',
+        }))
+      }
+      streamingPois.forEach((poi, idx) => {
+        addOverlay(new AMapNS.Marker({
+          position: [poi.location.lng, poi.location.lat],
+          content: buildMarkerHtml({
+            label: String(idx + 1),
+            name: poi.name,
+            color: '#2563EB',
+            streaming: true,
+            mustVisit: poi.mustVisit,
+          }),
+          offset: new AMapNS.Pixel(0, 0),
+          zIndex: 200,
+        }))
+      })
+      const sig = `stream:${streamingPois.map(p => p.id).join(',')}`
+      if (amapOverlays.length > 0 && sig !== lastFitSignature) {
+        lastFitSignature = sig
+        amapInstance.setFitView(
+          amapOverlays,
+          false,
+          options?.compact ? [28, 28, 28, 28] : [90, 220, 390, 80],
+          13,
+        )
+      }
+      return
     }
 
     if (compareMode === 'spiderweb') {
@@ -382,90 +636,208 @@ export function useAmapMap(
       if (path.length >= 2) {
         addOverlay(new AMapNS.Polyline({
           path,
-          strokeColor: '#F43F5E',
+          strokeColor: '#DC2626',
           strokeWeight: 2.5,
-          strokeOpacity: 0.85,
+          strokeOpacity: 0.8,
           strokeStyle: 'dashed',
         }))
       }
       rawPois.forEach((poi, idx) => {
         addOverlay(new AMapNS.Marker({
           position: [poi.location.lng, poi.location.lat],
-          content: buildMarkerHtml({ label: String(idx + 1), name: poi.name, color: '#F43F5E' }),
+          content: buildMarkerHtml({
+            label: String(idx + 1),
+            name: poi.name,
+            color: '#DC2626',
+            hideLabel: Boolean(options?.compact),
+            hoverOnlyLabel: rawPois.length > 6 && idx !== 0 && idx !== rawPois.length - 1,
+          }),
           offset: new AMapNS.Pixel(0, 0),
         }))
       })
     } else if (compiled) {
-      for (const island of compiled.islands) {
+      const isMultiDay = compiled.days > 1
+      const isOverview = isMultiDay && activeDayIndex === 0
+      const targetPlans = isOverview
+        ? compiled.dayPlans
+        : compiled.dayPlans.filter(dp => dp.dayIndex === (activeDayIndex || 1))
+      const totalRenderedStops = targetPlans.reduce((s, p) => s + p.nodes.length, 0)
+      const fitOverlays: unknown[] = []
+
+      // 微商圈柔和光晕
+      for (const plan of targetPlans) {
+        for (const cluster of plan.clusters) {
+          const clusterPois = plan.nodes.filter(n => n.clusterId === cluster.id).map(n => n.poi)
+          if (clusterPois.length > 1) {
+            const ringColor = isOverview ? plan.themeColor : cluster.color
+            addOverlay(new AMapNS.Circle({
+              center: [cluster.center.lng, cluster.center.lat],
+              radius: Math.max(1100, clusterPois.length * 600),
+              strokeColor: ringColor,
+              strokeWeight: 1,
+              strokeOpacity: 0.25,
+              strokeStyle: 'dashed',
+              fillColor: ringColor,
+              fillOpacity: 0.06,
+            }))
+          }
+        }
+      }
+
+      // 暂存备选池站点
+      const parkedIslands = compiled.islands.filter(i => i.status === 'parked')
+      for (const island of parkedIslands) {
         addOverlay(new AMapNS.Marker({
           position: [island.poi.location.lng, island.poi.location.lat],
           content: buildMarkerHtml({
-            label: '!',
+            label: '备',
             name: island.poi.name,
-            color: '#64748B',
+            color: '#71717A',
             island: true,
             dimmed: true,
+            hideLabel: Boolean(options?.compact),
           }),
           offset: new AMapNS.Pixel(0, 0),
+          zIndex: 40,
         }))
       }
 
+      // 突发置灰节点
       for (const affected of affectedNodes) {
         addOverlay(new AMapNS.Marker({
           position: [affected.poi.location.lng, affected.poi.location.lat],
           content: buildMarkerHtml({
             label: '×',
             name: affected.poi.name,
-            color: '#64748B',
+            color: '#71717A',
             dimmed: true,
+            hideLabel: Boolean(options?.compact),
           }),
           offset: new AMapNS.Pixel(0, 0),
+          zIndex: 30,
         }))
       }
 
-      for (let i = 0; i < compiled.nodes.length - 1; i++) {
-        const curr = compiled.nodes[i]!
-        const next = compiled.nodes[i + 1]!
-        const leg = curr.legToNext
-        const color = leg ? SEVERITY_COLORS[leg.severity] : '#00D4FF'
-        addOverlay(new AMapNS.Polyline({
-          path: [
-            [curr.poi.location.lng, curr.poi.location.lat],
-            [next.poi.location.lng, next.poi.location.lat],
-          ],
-          strokeColor: color,
-          strokeWeight: leg?.severity === 'congested' ? 4.5 : 3.5,
-          strokeOpacity: 0.92,
-        }))
+      // 其他天淡化参考点
+      if (isMultiDay && !isOverview) {
+        for (const otherPlan of compiled.dayPlans) {
+          if (otherPlan.dayIndex === activeDayIndex) continue
+          otherPlan.nodes.forEach((node, idx) => {
+            const m = new AMapNS.Marker({
+              position: [node.poi.location.lng, node.poi.location.lat],
+              content: buildMarkerHtml({
+                label: `D${otherPlan.dayIndex}`,
+                name: node.poi.name,
+                color: otherPlan.themeColor,
+                dimmed: true,
+                hoverOnlyLabel: true,
+                hideLabel: Boolean(options?.compact),
+              }),
+              offset: new AMapNS.Pixel(0, 0),
+              zIndex: 20,
+            })
+            m.on('click', () => onSelectNode?.(idx, otherPlan.dayIndex))
+            addOverlay(m)
+          })
+        }
       }
 
-      compiled.nodes.forEach((node, idx) => {
-        const marker = new AMapNS.Marker({
-          position: [node.poi.location.lng, node.poi.location.lat],
-          content: buildMarkerHtml({
-            label: String(idx + 1),
-            name: node.poi.name,
-            color: node.clusterColor,
-            active: idx === activeNodeIndex,
-            isPlanB: node.poi.isPlanB,
-            conflict: node.closedConflict,
-            hideLabel: Boolean(options?.compact && idx !== activeNodeIndex),
-          }),
-          offset: new AMapNS.Pixel(0, 0),
-          zIndex: idx === activeNodeIndex ? 200 : 100,
+      // 真实道路轨迹（带白色外描边）+ 耗时胶囊 + 精简站点
+      for (const plan of targetPlans) {
+        for (let i = 0; i < plan.nodes.length - 1; i++) {
+          const curr = plan.nodes[i]!
+          const next = plan.nodes[i + 1]!
+          const leg = curr.legToNext
+          const mode: TransportMode = leg?.mode ?? 'drive'
+          const color = isOverview
+            ? plan.themeColor
+            : (leg ? SEVERITY_COLORS[leg.severity] : plan.themeColor)
+          const path = getLegPathLngLat(curr.poi.location, next.poi.location, mode)
+
+          const line = new AMapNS.Polyline({
+            path,
+            strokeColor: color,
+            strokeWeight: leg?.severity === 'congested' ? 5 : 4.5,
+            strokeOpacity: 0.94,
+            isOutline: true,
+            outlineColor: '#ffffff',
+            borderWeight: 2,
+            lineJoin: 'round',
+            lineCap: 'round',
+            showDir: true,
+          })
+          addOverlay(line)
+          fitOverlays.push(line)
+
+          if (leg && leg.distanceMeters >= 650 && !options?.compact && !isOverview) {
+            const [midLng, midLat] = getPathMidpointLngLat(path)
+            addOverlay(new AMapNS.Marker({
+              position: [midLng, midLat],
+              content: buildLegBadgeHtml(`${leg.durationMin}m ${MODE_LABELS[leg.mode] || ''}`, color),
+              offset: new AMapNS.Pixel(0, 0),
+              zIndex: 80,
+              clickable: false,
+            }))
+          }
+        }
+
+        plan.nodes.forEach((node, idx) => {
+          const isCurrentActive = (!isOverview && idx === activeNodeIndex)
+            || (isOverview && plan.dayIndex === 1 && idx === activeNodeIndex)
+          const markerColor = isMultiDay ? plan.themeColor : node.clusterColor
+          const label = isOverview ? `D${plan.dayIndex}-${idx + 1}` : String(idx + 1)
+
+          const shouldHoverOnly = totalRenderedStops > 6
+            && !isCurrentActive
+            && !node.poi.isPlanB
+            && !node.closedConflict
+            && !node.isOutlierWarning
+            && idx !== 0
+
+          const marker = new AMapNS.Marker({
+            position: [node.poi.location.lng, node.poi.location.lat],
+            content: buildMarkerHtml({
+              label,
+              name: node.poi.name,
+              color: markerColor,
+              active: isCurrentActive,
+              isPlanB: node.poi.isPlanB,
+              conflict: node.closedConflict,
+              outlierWarn: node.isOutlierWarning,
+              mustVisit: node.poi.mustVisit,
+              hideLabel: Boolean(options?.compact && !isCurrentActive),
+              hoverOnlyLabel: shouldHoverOnly,
+            }),
+            offset: new AMapNS.Pixel(0, 0),
+            zIndex: isCurrentActive ? 260 : 100 + plan.dayIndex * 10,
+          })
+          marker.on('click', () => onSelectNode?.(idx, plan.dayIndex))
+          addOverlay(marker)
+          fitOverlays.push(marker)
         })
-        marker.on('click', () => onSelectNode?.(idx))
-        addOverlay(marker)
-      })
+      }
+
+      const sig = `${compiled.city}:${compiled.days}:${activeDayIndex}:${compareMode}:${compiled.nodes.map(n => n.poi.id).join(',')}`
+      const targetFit = fitOverlays.length > 0 ? fitOverlays : amapOverlays
+      if (targetFit.length > 0 && sig !== lastFitSignature) {
+        lastFitSignature = sig
+        amapInstance.setFitView(
+          targetFit,
+          false,
+          options?.compact ? [28, 28, 28, 28] : [96, 235, 390, 140],
+          14,
+        )
+      }
+      return
     }
 
-    const sig = `${compiled?.city ?? ''}:${compareMode}:${rawPois.map(p => p.id).join(',')}:${compiled?.nodes.map(n => n.poi.id).join(',') ?? ''}`
+    const sig = `${compiled?.city ?? ''}:${compareMode}:${rawPois.map(p => p.id).join(',')}`
     if (amapOverlays.length > 0 && sig !== lastFitSignature) {
       lastFitSignature = sig
       amapInstance.setFitView(
         amapOverlays,
         false,
-        options?.compact ? [28, 28, 28, 28] : [100, 230, 360, 350],
+        options?.compact ? [28, 28, 28, 28] : [90, 230, 390, 80],
         14,
       )
     }

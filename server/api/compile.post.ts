@@ -22,11 +22,15 @@ export default defineEventHandler(async (event) => {
 
   return compileItinerary({
     city: body.city || body.pois[0]?.city || '上海',
+    days: body.days,
     pois: body.pois,
     startTime: body.startTime,
     pace: body.pace,
     preserveOrder: body.preserveOrder,
     durationOverrides: body.durationOverrides,
+    mustVisitIds: body.mustVisitIds,
+    parkedIslandIds: body.parkedIslandIds,
     includeIslandIds: body.includeIslandIds,
+    dayAssignments: body.dayAssignments,
   })
 })
