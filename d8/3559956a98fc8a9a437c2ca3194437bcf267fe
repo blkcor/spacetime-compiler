@@ -1,0 +1,36 @@
+components/MobileCopilot.vue
+  h_fa29cf620cb303 22-25,455-460
+components/PoiSpotlightCard.vue
+  h_fa29cf620cb303 1-340
+components/StudioDesktop.vue
+  h_fa29cf620cb303 46-48,90-94,99-160,164,169-172,209,214-215,318-330,342-352,420-437,440,442,446-463,489-509,625-626,631-654,1382,1433-1442
+components/TimelineEditor.vue
+  h_fa29cf620cb303 14-16,118-124,315,321,324-329
+composables/useAmapMap.ts
+  h_fa29cf620cb303 49-50,66-67,99-106,109,170-173,190,192,261-262,269-273,276,281-284,288-291,293,302-312,560,563,598-599,817,820,854-855
+server/api/poi-insight.post.ts
+  h_fa29cf620cb303 1-234
+server/api/route-geometry.post.ts
+  h_fa29cf620cb303 14,46,50,63,75,99-104,115-118,124-127,132,134,144-149,155
+server/utils/amapMcp.ts
+  h_fa29cf620cb303 105-117,126-127,280-305,318-327,342-346,566-609
+server/utils/compiler.ts
+  h_fa29cf620cb303 322,368,400,509,698-701,714,998-1001
+shared/types/itinerary.ts
+  h_fa29cf620cb303 16-34,54-61,79-82,140,180
+stores/itinerary.ts
+  h_fa29cf620cb303 11,122-126,249-272,884-967,1014-1017,1022
+tests/compiler.test.ts
+  h_fa29cf620cb303 45-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "d83559956a98fc8a9a437c2ca3194437bcf267fe",
+  "prompts": {},
+  "humans": {
+    "h_fa29cf620cb303": {
+      "author": "chenzilong <chenzilong@xiaohongshu.com>"
+    }
+  }
+}
