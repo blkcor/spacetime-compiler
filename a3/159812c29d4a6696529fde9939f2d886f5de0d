@@ -1,0 +1,22 @@
+app.vue
+  h_fa29cf620cb303 3-8,11-12,18-23,27-28
+components/MobileCopilot.vue
+  h_fa29cf620cb303 1-410
+components/StudioDesktop.vue
+  h_fa29cf620cb303 415-416
+composables/useAmapMap.ts
+  h_fa29cf620cb303 95,354-359,460-465
+docs/design.md
+  h_fa29cf620cb303 146
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "a3159812c29d4a6696529fde9939f2d886f5de0d",
+  "prompts": {},
+  "humans": {
+    "h_fa29cf620cb303": {
+      "author": "chenzilong <chenzilong@xiaohongshu.com>"
+    }
+  }
+}
