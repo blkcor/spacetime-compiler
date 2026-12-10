@@ -1,0 +1,36 @@
+html, body, #__nuxt {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background-color: #050810;
+  color: #e2e8f0;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+/* 高德暗夜风瓦片滤镜（无 JS Key 降级模式时将标准底图渲染为深蓝暗夜指挥台风格） */
+.amap-dark-tiles {
+  filter: invert(100%) hue-rotate(192deg) brightness(86%) contrast(94%) saturate(135%);
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.4);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 212, 255, 0.45);
+}
+
+.leaflet-container {
+  background: #070B14 !important;
+  font-family: inherit !important;
+}

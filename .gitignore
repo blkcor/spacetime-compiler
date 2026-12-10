@@ -1,0 +1,19 @@
+# Nuxt & Node
+node_modules/
+.nuxt/
+.output/
+.nitro/
+.cache/
+dist/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Logs & OS
+*.log
+.DS_Store
+
+# Archify artifacts
+.archify/
