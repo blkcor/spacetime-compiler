@@ -427,7 +427,11 @@ function adjustDuration(node: TimelineNode, delta: number) {
             v-else-if="node.poi.isAnchor"
             class="inline-flex items-center gap-1 self-start px-1.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-[9px] font-medium"
           >
-            <span>{{ node.poi.isAnchor === 'start' ? '📍 行程起点锚点' : '🏁 行程终点锚点' }}</span>
+            <span>
+              {{ node.poi.anchorScope === 'daily'
+                ? (node.poi.isAnchor === 'start' ? '🏨 今日出发酒店' : '🏨 今晚入住酒店')
+                : (node.poi.isAnchor === 'start' ? '📍 行程起点锚点' : '🏁 行程终点锚点') }}
+            </span>
           </div>
 
           <div class="flex items-center justify-between pt-1 border-t border-stone-200/70">

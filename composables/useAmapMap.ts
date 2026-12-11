@@ -580,22 +580,42 @@ export function useAmapMap(
           }
         }
 
+        const firstNode = plan.nodes[0]
+        const lastNode = plan.nodes[plan.nodes.length - 1]
+        const hasMergedHotelAnchor = Boolean(
+          firstNode && lastNode && firstNode !== lastNode
+          && firstNode.poi.isAnchor === 'start'
+          && lastNode.poi.isAnchor === 'end'
+          && Math.abs(firstNode.poi.location.lng - lastNode.poi.location.lng) < 1e-5
+          && Math.abs(firstNode.poi.location.lat - lastNode.poi.location.lat) < 1e-5,
+        )
+
         plan.nodes.forEach((node, idx) => {
           boundsCoords.push([node.poi.location.lat, node.poi.location.lng])
+          if (hasMergedHotelAnchor && idx === plan.nodes.length - 1) {
+            return
+          }
+          const isMergedHotel = hasMergedHotelAnchor && idx === 0
           const isCurrentActive = (!isOverview && idx === activeNodeIndex)
             || (isOverview && plan.dayIndex === 1 && idx === activeNodeIndex)
-          const markerColor = node.poi.isAnchor
-            ? '#0F172A'
-            : (isMultiDay ? plan.themeColor : node.clusterColor)
-          const label = node.poi.isAnchor === 'start'
-            ? '起'
-            : node.poi.isAnchor === 'end'
-              ? '终'
-              : (isOverview ? `D${plan.dayIndex}-${idx + 1}` : String(idx + 1))
+          const markerColor = isMergedHotel
+            ? '#4338CA'
+            : node.poi.isAnchor
+              ? '#0F172A'
+              : (isMultiDay ? plan.themeColor : node.clusterColor)
+          const label = isMergedHotel
+            ? '🏨'
+            : node.poi.isAnchor === 'start'
+              ? '起'
+              : node.poi.isAnchor === 'end'
+                ? '终'
+                : (isOverview ? `D${plan.dayIndex}-${idx + 1}` : String(idx + 1))
+          const displayName = isMergedHotel ? `${node.poi.name} · 住店起终点` : node.poi.name
 
           // 智能减负：点数较多时非重点站点悬停展开气泡，消除市区标签打架
           const shouldHoverOnly = totalRenderedStops > 6
             && !isCurrentActive
+            && !isMergedHotel
             && !node.poi.isPlanB
             && !node.closedConflict
             && !node.isOutlierWarning
@@ -605,9 +625,9 @@ export function useAmapMap(
             className: 'stc-leaflet-div-icon',
             html: buildMarkerHtml({
               label,
-              name: node.poi.name,
+              name: displayName,
               color: markerColor,
-              active: isCurrentActive,
+              active: isCurrentActive || isMergedHotel,
               isPlanB: node.poi.isPlanB,
               conflict: node.closedConflict,
               outlierWarn: node.isOutlierWarning,
@@ -621,7 +641,7 @@ export function useAmapMap(
           })
           const marker = L!.marker([node.poi.location.lat, node.poi.location.lng], {
             icon,
-            zIndexOffset: isCurrentActive ? 350 : 100 + plan.dayIndex * 10,
+            zIndexOffset: isCurrentActive ? 350 : isMergedHotel ? 320 : 100 + plan.dayIndex * 10,
           }).addTo(leafletLayerGroup!)
           marker.on('click', () => onSelectNode?.(idx, plan.dayIndex))
         })
@@ -866,20 +886,40 @@ export function useAmapMap(
           }
         }
 
+        const firstNode = plan.nodes[0]
+        const lastNode = plan.nodes[plan.nodes.length - 1]
+        const hasMergedHotelAnchor = Boolean(
+          firstNode && lastNode && firstNode !== lastNode
+          && firstNode.poi.isAnchor === 'start'
+          && lastNode.poi.isAnchor === 'end'
+          && Math.abs(firstNode.poi.location.lng - lastNode.poi.location.lng) < 1e-5
+          && Math.abs(firstNode.poi.location.lat - lastNode.poi.location.lat) < 1e-5,
+        )
+
         plan.nodes.forEach((node, idx) => {
+          if (hasMergedHotelAnchor && idx === plan.nodes.length - 1) {
+            return
+          }
+          const isMergedHotel = hasMergedHotelAnchor && idx === 0
           const isCurrentActive = (!isOverview && idx === activeNodeIndex)
             || (isOverview && plan.dayIndex === 1 && idx === activeNodeIndex)
-          const markerColor = node.poi.isAnchor
-            ? '#0F172A'
-            : (isMultiDay ? plan.themeColor : node.clusterColor)
-          const label = node.poi.isAnchor === 'start'
-            ? '起'
-            : node.poi.isAnchor === 'end'
-              ? '终'
-              : (isOverview ? `D${plan.dayIndex}-${idx + 1}` : String(idx + 1))
+          const markerColor = isMergedHotel
+            ? '#4338CA'
+            : node.poi.isAnchor
+              ? '#0F172A'
+              : (isMultiDay ? plan.themeColor : node.clusterColor)
+          const label = isMergedHotel
+            ? '🏨'
+            : node.poi.isAnchor === 'start'
+              ? '起'
+              : node.poi.isAnchor === 'end'
+                ? '终'
+                : (isOverview ? `D${plan.dayIndex}-${idx + 1}` : String(idx + 1))
+          const displayName = isMergedHotel ? `${node.poi.name} · 住店起终点` : node.poi.name
 
           const shouldHoverOnly = totalRenderedStops > 6
             && !isCurrentActive
+            && !isMergedHotel
             && !node.poi.isPlanB
             && !node.closedConflict
             && !node.isOutlierWarning
@@ -889,9 +929,9 @@ export function useAmapMap(
             position: [node.poi.location.lng, node.poi.location.lat],
             content: buildMarkerHtml({
               label,
-              name: node.poi.name,
+              name: displayName,
               color: markerColor,
-              active: isCurrentActive,
+              active: isCurrentActive || isMergedHotel,
               isPlanB: node.poi.isPlanB,
               conflict: node.closedConflict,
               outlierWarn: node.isOutlierWarning,
@@ -902,7 +942,7 @@ export function useAmapMap(
               rating: node.poi.rating,
             }),
             offset: new AMapNS.Pixel(0, 0),
-            zIndex: isCurrentActive ? 260 : 100 + plan.dayIndex * 10,
+            zIndex: isCurrentActive ? 260 : isMergedHotel ? 245 : 100 + plan.dayIndex * 10,
           })
           marker.on('click', () => onSelectNode?.(idx, plan.dayIndex))
           addOverlay(marker)

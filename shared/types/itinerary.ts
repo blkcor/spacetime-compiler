@@ -61,6 +61,8 @@ export interface PoiItem {
   openTimeDesc?: string
   /** 是否为行程起终点硬约束锚点 */
   isAnchor?: 'start' | 'end'
+  /** 锚点作用域：daily=每日早出晚归（如酒店），trip=仅首日起点/末日终点（如机场/高铁站） */
+  anchorScope?: 'trip' | 'daily'
   source?: 'preset' | 'amap_mcp' | 'llm_fallback' | 'plan_b'
   isPlanB?: boolean
   replacesPoiId?: string
@@ -103,6 +105,7 @@ export interface HotelHubRecommendation {
   avgCommuteMin: number
   estimatedDailySavedMin: number
   estimatedDailySavedYuan: number
+  baselineLabel?: string
   hotels: HotelCandidate[]
   source: 'amap' | 'estimated'
 }
@@ -209,6 +212,8 @@ export interface CompileRequest {
   startAnchor?: PoiItem
   /** 每日/行程终点硬锚点（如机场/酒店） */
   endAnchor?: PoiItem
+  /** 按晚指定入住酒店（key=1-based 天数，次日自动继承昨晚酒店作为起点） */
+  dayHotels?: Record<number, PoiItem>
   /** 真实天气预报数组（按天对应，用于雨天室内自动匹配） */
   weatherForecasts?: DayWeatherForecast[]
   /** 为 true 时保留传入 pois 顺序（用于前端拖拽调序/改时长后实时重算） */
@@ -233,6 +238,7 @@ export interface CompileResult {
   transportStrategy: TransportStrategy
   startAnchor?: PoiItem
   endAnchor?: PoiItem
+  dayHotels?: Record<number, PoiItem>
   weatherAdjusted?: boolean
   weatherSummary?: string
   rawOrderIds: string[]

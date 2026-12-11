@@ -74,6 +74,7 @@ export const useItineraryStore = defineStore('itinerary', () => {
   const transportStrategy = ref<TransportStrategy>('balanced')
   const startAnchor = ref<PoiItem | null>(null)
   const endAnchor = ref<PoiItem | null>(null)
+  const dayHotels = ref<Record<number, PoiItem>>({})
   const anchorResolving = ref<boolean>(false)
   const hotelHub = ref<HotelHubRecommendation | null>(null)
   const hotelHubLoading = ref<boolean>(false)
@@ -278,6 +279,7 @@ export const useItineraryStore = defineStore('itinerary', () => {
     compileStageMessage.value = ''
     startAnchor.value = null
     endAnchor.value = null
+    dayHotels.value = {}
     hotelHub.value = null
     showHotelHubOnMap.value = false
     errorMsg.value = ''
@@ -317,6 +319,7 @@ export const useItineraryStore = defineStore('itinerary', () => {
     durationOverrides.value = {}
     startAnchor.value = null
     endAnchor.value = null
+    dayHotels.value = {}
     hotelHub.value = null
     showHotelHubOnMap.value = false
     resetChaosState()
@@ -658,6 +661,7 @@ export const useItineraryStore = defineStore('itinerary', () => {
           transportStrategy: transportStrategy.value,
           startAnchor: startAnchor.value ?? undefined,
           endAnchor: endAnchor.value ?? undefined,
+          dayHotels: Object.keys(dayHotels.value).length > 0 ? dayHotels.value : undefined,
           preserveOrder,
           durationOverrides: durationOverrides.value,
           mustVisitIds: mustVisitIds.value,
@@ -746,10 +750,19 @@ export const useItineraryStore = defineStore('itinerary', () => {
     }
   }
 
-  /** 将推荐酒店直接设为行程起终点锚点 */
-  async function setHotelAsAnchor(hotel: HotelCandidate) {
-    const basePoi: PoiItem = {
-      id: `anchor-hotel-${hotel.id}`,
+  const activeHotelAnchorId = computed<string>(() => {
+    const totalDays = Math.max(1, days.value)
+    const first = dayHotels.value[1]
+    if (!first) return ''
+    for (let d = 1; d <= totalDays; d++) {
+      if (dayHotels.value[d]?.id !== first.id) return ''
+    }
+    return first.id
+  })
+
+  function hotelCandidateToPoi(hotel: HotelCandidate): PoiItem {
+    return {
+      id: hotel.id,
       name: hotel.name,
       city: city.value || compiled.value?.city || '上海',
       district: hotel.district,
@@ -763,12 +776,138 @@ export const useItineraryStore = defineStore('itinerary', () => {
       tags: ['住店锚点'],
       rating: hotel.rating,
       cost: hotel.cost,
+      anchorScope: 'daily',
     }
-    startAnchor.value = { ...basePoi, id: `anchor-start-${hotel.id}`, isAnchor: 'start' }
-    endAnchor.value = { ...basePoi, id: `anchor-end-${hotel.id}`, isAnchor: 'end' }
+  }
+
+  /** 将推荐酒店设为全程所有晚的住店锚点（再次点击同一酒店则取消），或指定给某一天（targetDay > 0） */
+  async function setHotelAsAnchor(hotel: HotelCandidate, targetDay = 0): Promise<'set' | 'cleared'> {
+    if (targetDay > 0) {
+      const next = { ...dayHotels.value }
+      if (next[targetDay]?.id === hotel.id) {
+        delete next[targetDay]
+        dayHotels.value = next
+        if (compiled.value) await compileCurrent(false)
+        return 'cleared'
+      }
+      next[targetDay] = hotelCandidateToPoi(hotel)
+      dayHotels.value = next
+      if (compiled.value) await compileCurrent(false)
+      return 'set'
+    }
+
+    if (activeHotelAnchorId.value === hotel.id) {
+      dayHotels.value = {}
+      if (compiled.value) await compileCurrent(false)
+      return 'cleared'
+    }
+
+    const totalDays = Math.max(1, days.value)
+    const poi = hotelCandidateToPoi(hotel)
+    const next: Record<number, PoiItem> = {}
+    for (let d = 1; d <= totalDays; d++) {
+      next[d] = poi
+    }
+    dayHotels.value = next
+    if (compiled.value) await compileCurrent(false)
+    return 'set'
+  }
+
+  /** 解析自定义酒店名并绑定到全程（targetDay=0）或指定某晚（targetDay>0） */
+  async function setCustomHotelByQuery(query: string, targetDay = 0): Promise<PoiItem | null> {
+    const trimmed = query.trim()
+    if (!trimmed) return null
+    anchorResolving.value = true
+    errorMsg.value = ''
+    try {
+      const res = await $fetch<{ poi: PoiItem }>('/api/anchor-resolve', {
+        method: 'POST',
+        body: {
+          query: trimmed,
+          city: city.value || compiled.value?.city || '上海',
+          role: 'end',
+        },
+      })
+      const hotelPoi: PoiItem = {
+        ...res.poi,
+        id: `custom-hotel-${res.poi.id}`,
+        tags: ['住店锚点'],
+        anchorScope: 'daily',
+      }
+      const next = { ...dayHotels.value }
+      if (targetDay > 0) {
+        next[targetDay] = hotelPoi
+      } else {
+        const totalDays = Math.max(1, days.value)
+        for (let d = 1; d <= totalDays; d++) {
+          next[d] = hotelPoi
+        }
+      }
+      dayHotels.value = next
+      if (compiled.value) await compileCurrent(false)
+      return hotelPoi
+    } catch (err) {
+      errorMsg.value = err instanceof Error ? err.message : `未能识别酒店「${trimmed}」`
+      return null
+    } finally {
+      anchorResolving.value = false
+    }
+  }
+
+  /** 直接绑定已解析坐标的起点/终点锚点（用于联想下拉即点即用） */
+  async function setAnchorPoi(role: 'start' | 'end', poi: PoiItem) {
+    const anchorPoi: PoiItem = {
+      ...poi,
+      id: `anchor-${role}-${poi.id}`,
+      isAnchor: role,
+      anchorScope: 'trip',
+      openTime: '00:00',
+      closeTime: '23:59',
+      durationMin: 15,
+    }
+    if (role === 'start') startAnchor.value = anchorPoi
+    else endAnchor.value = anchorPoi
     if (compiled.value) {
       await compileCurrent(false)
     }
+  }
+
+  /** 直接绑定联想选中的自定义酒店（免二次解析，即点即用） */
+  async function setCustomHotelPoi(poi: PoiItem, targetDay = 0): Promise<PoiItem> {
+    const hotelPoi: PoiItem = {
+      ...poi,
+      id: `custom-hotel-${poi.id}`,
+      category: 'business',
+      indoor: true,
+      openTime: '00:00',
+      closeTime: '23:59',
+      durationMin: 15,
+      tags: ['住店锚点'],
+      anchorScope: 'daily',
+    }
+    const next = { ...dayHotels.value }
+    if (targetDay > 0) {
+      next[targetDay] = hotelPoi
+    } else {
+      const totalDays = Math.max(1, days.value)
+      for (let d = 1; d <= totalDays; d++) {
+        next[d] = hotelPoi
+      }
+    }
+    dayHotels.value = next
+    if (compiled.value) await compileCurrent(false)
+    return hotelPoi
+  }
+
+  async function clearDayHotel(dayIndex?: number) {
+    if (typeof dayIndex === 'number') {
+      const next = { ...dayHotels.value }
+      delete next[dayIndex]
+      dayHotels.value = next
+    } else {
+      dayHotels.value = {}
+    }
+    if (compiled.value) await compileCurrent(false)
   }
 
   async function clearAnchor(role: 'start' | 'end') {
@@ -1130,6 +1269,8 @@ export const useItineraryStore = defineStore('itinerary', () => {
     transportStrategy,
     startAnchor,
     endAnchor,
+    dayHotels,
+    activeHotelAnchorId,
     anchorResolving,
     hotelHub,
     hotelHubLoading,
@@ -1190,7 +1331,11 @@ export const useItineraryStore = defineStore('itinerary', () => {
     setDays,
     setTransportStrategy,
     setAnchorByQuery,
+    setAnchorPoi,
     setHotelAsAnchor,
+    setCustomHotelByQuery,
+    setCustomHotelPoi,
+    clearDayHotel,
     clearAnchor,
     insertCorridorPoi,
     fetchHotelHub,

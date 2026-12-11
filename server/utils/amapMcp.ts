@@ -930,10 +930,52 @@ export async function searchCorridorPlaces(
 }
 
 /**
- * 空间重心反推「最优住店热区」：
- * 1. 计算核心点位的几何重心（剔除极远郊点避免重心偏移）
- * 2. 调用高德周边检索 1.5km 内高分酒店/商圈
- * 3. 量化住在该热区相比住城市外围每天平均节省的通勤时间与打车费
+ * Weiszfeld 迭代求加权几何中位数（Geometric Median）：
+ * 最小化到全部核心点位的加权欧氏距离之和，比普通算术重心更抗偏斜
+ */
+function computeWeightedGeometricMedian(pois: PoiItem[]): GeoPoint {
+  const weights = pois.map(p => (p.mustVisit ? 1.45 : 1) * Math.min(1.35, Math.max(0.8, p.durationMin / 60)))
+  const totalW = weights.reduce((s, w) => s + w, 0) || 1
+  let lng = pois.reduce((s, p, i) => s + p.location.lng * weights[i]!, 0) / totalW
+  let lat = pois.reduce((s, p, i) => s + p.location.lat * weights[i]!, 0) / totalW
+
+  for (let iter = 0; iter < 25; iter++) {
+    let numLng = 0
+    let numLat = 0
+    let den = 0
+    for (let i = 0; i < pois.length; i++) {
+      const p = pois[i]!
+      const dx = p.location.lng - lng
+      const dy = p.location.lat - lat
+      const dist = Math.hypot(dx, dy)
+      if (dist < 1e-6) {
+        // 刚好落在某核心点上时直接返回，避免除零
+        return { lng: Number(lng.toFixed(6)), lat: Number(lat.toFixed(6)) }
+      }
+      const w = weights[i]! / dist
+      numLng += p.location.lng * w
+      numLat += p.location.lat * w
+      den += w
+    }
+    const nextLng = numLng / den
+    const nextLat = numLat / den
+    if (Math.hypot(nextLng - lng, nextLat - lat) < 1e-6) {
+      lng = nextLng
+      lat = nextLat
+      break
+    }
+    lng = nextLng
+    lat = nextLat
+  }
+
+  return { lng: Number(lng.toFixed(6)), lat: Number(lat.toFixed(6)) }
+}
+
+/**
+ * 空间几何中位数反推「最优住店热区」：
+ * 1. 用中位数过滤极远郊离群点，再通过 Weiszfeld 加权几何中位数求最优住店圆心
+ * 2. 以行程中真实最远边界点位作为外围对比基线，实算日均节省的通勤耗时与交通费
+ * 3. 调用高德周边检索 1.8km 内高分酒店/商圈
  */
 export async function recommendHotelHub(
   pois: PoiItem[],
@@ -943,20 +985,17 @@ export async function recommendHotelHub(
 ): Promise<HotelHubRecommendation | null> {
   if (pois.length === 0) return null
 
-  // 用中位数坐标抵抗远郊离群点拉偏重心
+  // 用坐标中位数抵抗远郊离群点拉偏重心
   const lngs = pois.map(p => p.location.lng).sort((a, b) => a - b)
   const lats = pois.map(p => p.location.lat).sort((a, b) => a - b)
   const midIdx = Math.floor(pois.length / 2)
   const medianCenter: GeoPoint = { lng: lngs[midIdx]!, lat: lats[midIdx]! }
 
-  // 仅保留距中位数 14km 内的主城核心点计算加权重心
+  // 仅保留距中位数 14km 内的主城核心点计算加权几何中位数
   const corePois = pois.filter(p => haversineMeters(p.location, medianCenter) <= 14_000)
   const targetPois = corePois.length >= 2 ? corePois : pois
 
-  const center: GeoPoint = {
-    lng: Number((targetPois.reduce((s, p) => s + p.location.lng, 0) / targetPois.length).toFixed(6)),
-    lat: Number((targetPois.reduce((s, p) => s + p.location.lat, 0) / targetPois.length).toFixed(6)),
-  }
+  const center = computeWeightedGeometricMedian(targetPois)
 
   // 统计核心点最集中的行政区/商圈名
   const districtCounts = new Map<string, number>()
@@ -981,14 +1020,45 @@ export async function recommendHotelHub(
   }
 
   const legs = targetPois.map(p => estimateTravelLeg(dummyHubPoi, p, 50, strategy))
-  const avgCommuteMin = Math.max(8, Math.round(legs.reduce((s, l) => s + l.durationMin, 0) / legs.length))
+  const avgCommuteMin = Math.max(6, Math.round(legs.reduce((s, l) => s + l.durationMin, 0) / legs.length))
   const avgHubCost = Math.round(legs.reduce((s, l) => s + (l.costYuan ?? 0), 0) / legs.length)
 
-  // 对比常见外围住宿（距重心约 9.5km 的通勤基线，含往返 2 趟）
-  const baselineCommuteMin = avgCommuteMin + 14
-  const estimatedDailySavedMin = Math.max(16, (baselineCommuteMin - avgCommuteMin) * 2)
-  const baselineTripCost = strategy === 'budget' ? 6 : 36
-  const estimatedDailySavedYuan = Math.max(10, (baselineTripCost - avgHubCost) * 2)
+  // 真实对比基线：在主城核心点位中取距几何中位数最远的边界点（避免 50km+ 远郊山地把基线拉到夸张值）；
+  // 若核心点整体极紧凑（<4km），则沿最远点方向外推至 7.5km 处作为外围城区参考
+  const sortedByDist = [...targetPois]
+    .map(p => ({ poi: p, dist: haversineMeters(center, p.location) }))
+    .sort((a, b) => b.dist - a.dist)
+  const farthest = sortedByDist[0]!
+  let baselinePoi: PoiItem
+  let baselineLabel: string
+
+  if (farthest.dist >= 4000) {
+    baselinePoi = farthest.poi
+    baselineLabel = `对比住「${farthest.poi.district || farthest.poi.name}」外围`
+  } else {
+    const dirLng = farthest.poi.location.lng - center.lng
+    const dirLat = farthest.poi.location.lat - center.lat
+    const norm = Math.hypot(dirLng, dirLat) || 0.01
+    // ~7.5km 外围参考点（约 0.07 度）
+    const scale = 0.068 / norm
+    baselinePoi = {
+      ...dummyHubPoi,
+      id: 'hub-outer-baseline',
+      district: `${city}外围片区`,
+      location: {
+        lng: Number((center.lng + dirLng * scale).toFixed(6)),
+        lat: Number((center.lat + dirLat * scale).toFixed(6)),
+      },
+    }
+    baselineLabel = '对比住外围城区'
+  }
+
+  const baselineLegs = targetPois.map(p => estimateTravelLeg(baselinePoi, p, 50, strategy))
+  const baselineAvgMin = Math.round(baselineLegs.reduce((s, l) => s + l.durationMin, 0) / baselineLegs.length)
+  const baselineAvgCost = Math.round(baselineLegs.reduce((s, l) => s + (l.costYuan ?? 0), 0) / baselineLegs.length)
+
+  const estimatedDailySavedMin = Math.max(0, (baselineAvgMin - avgCommuteMin) * 2)
+  const estimatedDailySavedYuan = Math.max(0, (baselineAvgCost - avgHubCost) * 2)
 
   const hotels: HotelCandidate[] = []
   let source: 'amap' | 'estimated' = 'estimated'
@@ -1050,6 +1120,7 @@ export async function recommendHotelHub(
     avgCommuteMin,
     estimatedDailySavedMin,
     estimatedDailySavedYuan,
+    baselineLabel,
     hotels,
     source,
   }

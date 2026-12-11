@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
-import type { ClarificationSelection } from '~/shared/types/itinerary'
+import type { PoiSuggestion } from '~/components/PoiSuggestInput.vue'
+import type { ClarificationSelection, HotelCandidate, PoiItem } from '~/shared/types/itinerary'
 
 const store = useItineraryStore()
 
@@ -52,6 +53,10 @@ const refineExpanded = ref(true)
 const anchorsExpanded = ref(false)
 const startAnchorInput = ref('')
 const endAnchorInput = ref('')
+const hotelAnchorFeedback = ref('')
+/** 住店分配目标：0=全程住同一家，1..N=指定第 N 晚入住（次日自动继承为起点） */
+const selectedHotelDay = ref<number>(0)
+const customHotelInput = ref('')
 const uploadedImageUrl = ref<string>('')
 const uploadedImageName = ref<string>('')
 const isDraggingImage = ref(false)
@@ -302,12 +307,31 @@ async function handleSendRefine(quickText?: string) {
   await store.refineWithChat(text)
 }
 
-async function handleApplyAnchor(role: 'start' | 'end') {
-  const query = role === 'start' ? startAnchorInput.value.trim() : endAnchorInput.value.trim()
+async function handleApplyAnchor(role: 'start' | 'end', queryOverride?: string) {
+  const query = (queryOverride ?? (role === 'start' ? startAnchorInput.value : endAnchorInput.value)).trim()
   if (!query || store.anchorResolving) return
   await store.setAnchorByQuery(role, query)
   if (role === 'start') startAnchorInput.value = ''
   else endAnchorInput.value = ''
+}
+
+async function handleSelectAnchorSuggestion(role: 'start' | 'end', item: PoiSuggestion) {
+  const poi: PoiItem = {
+    id: item.id,
+    name: item.name,
+    city: store.city || store.compiled?.city || '上海',
+    district: item.district,
+    address: item.address,
+    location: item.location,
+    category: 'business',
+    indoor: true,
+    openTime: '00:00',
+    closeTime: '23:59',
+    durationMin: 15,
+    tags: [],
+  }
+  await store.setAnchorPoi(role, poi)
+  focusOnPoi(poi)
 }
 
 async function handleToggleHotelHub() {
@@ -317,6 +341,80 @@ async function handleToggleHotelHub() {
     leftPanelOpen.value = true
   }
 }
+
+async function handleSelectHotelAnchor(hotel: HotelCandidate) {
+  const targetDay = store.days > 1 ? selectedHotelDay.value : 0
+  const status = await store.setHotelAsAnchor(hotel, targetDay)
+  const scopeLabel = targetDay > 0 ? `第 ${targetDay} 晚入住（次日自动衔接出发）` : '全程每日起终点'
+  if (status === 'set') {
+    hotelAnchorFeedback.value = `已将「${hotel.name}」设为${scopeLabel}，路线与交通费已重算`
+    focusOnPoi({
+      id: hotel.id,
+      name: hotel.name,
+      city: store.city || store.compiled?.city || '',
+      district: hotel.district,
+      address: hotel.address,
+      location: hotel.location,
+      category: 'business',
+      indoor: true,
+      openTime: '00:00',
+      closeTime: '23:59',
+      durationMin: 15,
+      tags: [],
+    })
+  } else {
+    hotelAnchorFeedback.value = targetDay > 0
+      ? `已取消第 ${targetDay} 晚的住店锚点`
+      : `已取消「${hotel.name}」的全程住店锚点`
+  }
+}
+
+async function handleApplyCustomHotel(queryOverride?: string) {
+  const query = (queryOverride ?? customHotelInput.value).trim()
+  if (!query || store.anchorResolving) return
+  const targetDay = store.days > 1 ? selectedHotelDay.value : 0
+  const poi = await store.setCustomHotelByQuery(query, targetDay)
+  if (poi) {
+    customHotelInput.value = ''
+    const scopeLabel = targetDay > 0 ? `第 ${targetDay} 晚入住（次日自动衔接）` : '全程住店'
+    hotelAnchorFeedback.value = `已将「${poi.name}」设为${scopeLabel}，路线已重算`
+    focusOnPoi(poi)
+  }
+}
+
+async function handleSelectCustomHotelSuggestion(item: PoiSuggestion) {
+  const targetDay = store.days > 1 ? selectedHotelDay.value : 0
+  const poi = await store.setCustomHotelPoi({
+    id: item.id,
+    name: item.name,
+    city: store.city || store.compiled?.city || '上海',
+    district: item.district,
+    address: item.address,
+    location: item.location,
+    category: 'business',
+    indoor: true,
+    openTime: '00:00',
+    closeTime: '23:59',
+    durationMin: 15,
+    tags: ['住店锚点'],
+  }, targetDay)
+  const scopeLabel = targetDay > 0 ? `第 ${targetDay} 晚入住（次日自动衔接）` : '全程住店'
+  hotelAnchorFeedback.value = `已将「${poi.name}」设为${scopeLabel}，路线已重算`
+  focusOnPoi(poi)
+}
+
+function isHotelAssignedToTarget(hotelId: string): boolean {
+  if (store.days > 1 && selectedHotelDay.value > 0) {
+    return store.dayHotels[selectedHotelDay.value]?.id === hotelId
+  }
+  return store.activeHotelAnchorId === hotelId
+}
+
+const assignedDayHotelEntries = computed(() =>
+  Object.entries(store.dayHotels)
+    .map(([k, poi]) => ({ day: Number(k), poi }))
+    .sort((a, b) => a.day - b.day),
+)
 
 async function handleUseSuggestedPrompt() {
   if (!store.clarifyResult?.suggestedPrompt) return
@@ -1270,23 +1368,16 @@ function handleToggleHistoryRecord(recordId: string) {
                     清除「{{ store.startAnchor.name }}」
                   </button>
                 </div>
-                <div class="flex items-center gap-1.5">
-                  <input
-                    v-model="startAnchorInput"
-                    type="text"
-                    class="flex-1 rounded-lg bg-white border border-stone-200 px-2.5 py-1 text-[11px] text-stone-800 placeholder:text-stone-400 focus:outline-none focus:border-stone-500"
-                    :placeholder="store.startAnchor ? store.startAnchor.name : `如 ${store.city || '上海'}虹桥站`"
-                    @keydown.enter.prevent="handleApplyAnchor('start')"
-                  >
-                  <button
-                    type="button"
-                    class="px-2.5 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 disabled:opacity-40 text-white text-[10px] font-medium cursor-pointer"
-                    :disabled="store.anchorResolving || !startAnchorInput.trim()"
-                    @click="handleApplyAnchor('start')"
-                  >
-                    锁定
-                  </button>
-                </div>
+                <PoiSuggestInput
+                  v-model="startAnchorInput"
+                  :city="store.city || store.compiled?.city || ''"
+                  kind="any"
+                  :placeholder="store.startAnchor ? store.startAnchor.name : `如 ${store.city || '上海'}虹桥站`"
+                  button-label="锁定"
+                  :disabled="store.anchorResolving"
+                  @select="(item) => handleSelectAnchorSuggestion('start', item)"
+                  @submit="(q) => handleApplyAnchor('start', q)"
+                />
               </div>
 
               <div class="space-y-1">
@@ -1301,23 +1392,16 @@ function handleToggleHistoryRecord(recordId: string) {
                     清除「{{ store.endAnchor.name }}」
                   </button>
                 </div>
-                <div class="flex items-center gap-1.5">
-                  <input
-                    v-model="endAnchorInput"
-                    type="text"
-                    class="flex-1 rounded-lg bg-white border border-stone-200 px-2.5 py-1 text-[11px] text-stone-800 placeholder:text-stone-400 focus:outline-none focus:border-stone-500"
-                    :placeholder="store.endAnchor ? store.endAnchor.name : `如 ${store.city || '上海'}浦东机场`"
-                    @keydown.enter.prevent="handleApplyAnchor('end')"
-                  >
-                  <button
-                    type="button"
-                    class="px-2.5 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 disabled:opacity-40 text-white text-[10px] font-medium cursor-pointer"
-                    :disabled="store.anchorResolving || !endAnchorInput.trim()"
-                    @click="handleApplyAnchor('end')"
-                  >
-                    锁定
-                  </button>
-                </div>
+                <PoiSuggestInput
+                  v-model="endAnchorInput"
+                  :city="store.city || store.compiled?.city || ''"
+                  kind="any"
+                  :placeholder="store.endAnchor ? store.endAnchor.name : `如 ${store.city || '上海'}浦东机场`"
+                  button-label="锁定"
+                  :disabled="store.anchorResolving"
+                  @select="(item) => handleSelectAnchorSuggestion('end', item)"
+                  @submit="(q) => handleApplyAnchor('end', q)"
+                />
               </div>
             </div>
           </div>
@@ -1426,31 +1510,114 @@ function handleToggleHistoryRecord(recordId: string) {
 
             <template v-if="store.hotelHub">
               <p class="text-[11px] text-indigo-950/90 leading-relaxed">
-                基于全部核心点位空间重心，建议住 <strong>{{ store.hotelHub.district }}</strong> 一带：距各站平均仅 <strong>{{ store.hotelHub.avgCommuteMin }}m</strong>，比住外围日均省约 <strong>{{ store.hotelHub.estimatedDailySavedMin }}m</strong> / <strong>¥{{ store.hotelHub.estimatedDailySavedYuan }}</strong>。
+                基于全部核心点位加权几何中位数，建议住 <strong>{{ store.hotelHub.district }}</strong> 一带：距各站平均仅 <strong>{{ store.hotelHub.avgCommuteMin }}m</strong>，{{ store.hotelHub.baselineLabel || '对比住外围' }}日均省约 <strong>{{ store.hotelHub.estimatedDailySavedMin }}m</strong> / <strong>¥{{ store.hotelHub.estimatedDailySavedYuan }}</strong>。
+              </p>
+
+              <!-- 多日行程支持按晚换酒店（次日自动继承昨晚酒店作为起点） -->
+              <div v-if="store.days > 1" class="flex items-center gap-1 flex-wrap">
+                <span class="text-[10px] text-indigo-900/75 mr-0.5">入住分配：</span>
+                <button
+                  type="button"
+                  class="px-2 py-0.5 rounded-full text-[10px] font-medium cursor-pointer transition-colors"
+                  :class="selectedHotelDay === 0
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-white border border-indigo-200 text-indigo-800 hover:bg-indigo-100/60'"
+                  @click="selectedHotelDay = 0"
+                >
+                  全程同店
+                </button>
+                <button
+                  v-for="d in store.days"
+                  :key="d"
+                  type="button"
+                  class="px-2 py-0.5 rounded-full text-[10px] font-medium cursor-pointer transition-colors"
+                  :class="selectedHotelDay === d
+                    ? 'bg-indigo-600 text-white'
+                    : store.dayHotels[d]
+                      ? 'bg-emerald-100 border border-emerald-300 text-emerald-900'
+                      : 'bg-white border border-indigo-200 text-indigo-800 hover:bg-indigo-100/60'"
+                  @click="selectedHotelDay = d"
+                >
+                  D{{ d }}晚
+                </button>
+              </div>
+
+              <!-- 已分配的按晚住店一览 -->
+              <div
+                v-if="assignedDayHotelEntries.length > 0"
+                class="flex flex-wrap gap-1"
+              >
+                <span
+                  v-for="item in assignedDayHotelEntries"
+                  :key="item.day"
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-[10px] text-indigo-950"
+                >
+                  <strong class="text-indigo-700">D{{ item.day }}晚</strong>
+                  <span class="max-w-[110px] truncate">{{ item.poi.name }}</span>
+                  <button
+                    type="button"
+                    class="text-stone-400 hover:text-rose-600 cursor-pointer"
+                    title="移除该晚住店"
+                    @click="store.clearDayHotel(item.day)"
+                  >
+                    ✕
+                  </button>
+                </span>
+              </div>
+
+              <p
+                v-if="hotelAnchorFeedback"
+                class="rounded-xl px-2.5 py-1.5 bg-emerald-50 border border-emerald-200/80 text-[10px] text-emerald-800 leading-snug"
+              >
+                ✓ {{ hotelAnchorFeedback }}
               </p>
 
               <div v-if="store.hotelHub.hotels.length > 0" class="space-y-1.5">
                 <div
                   v-for="hotel in store.hotelHub.hotels"
                   :key="hotel.id"
-                  class="rounded-xl p-2 bg-white/90 border border-indigo-100 flex items-center justify-between gap-2"
+                  class="rounded-xl p-2 border flex items-center justify-between gap-2 transition-colors"
+                  :class="isHotelAssignedToTarget(hotel.id)
+                    ? 'bg-indigo-100/80 border-indigo-300'
+                    : 'bg-white/90 border-indigo-100'"
                 >
                   <div class="min-w-0">
                     <div class="text-[11px] font-semibold text-stone-900 truncate">{{ hotel.name }}</div>
                     <div class="text-[10px] text-stone-500 flex items-center gap-1.5">
                       <span v-if="hotel.rating" class="text-amber-600 font-semibold">★{{ hotel.rating }}</span>
-                      <span>距重心 {{ (hotel.distanceMeters / 1000).toFixed(1) }}km</span>
+                      <span>距最优中心 {{ (hotel.distanceMeters / 1000).toFixed(1) }}km</span>
                     </div>
                   </div>
                   <button
                     type="button"
-                    class="px-2 py-1 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-medium shrink-0 cursor-pointer"
-                    title="将该酒店设为行程起点和终点锚点并重排"
-                    @click="store.setHotelAsAnchor(hotel)"
+                    class="px-2 py-1 rounded-full text-[10px] font-medium shrink-0 cursor-pointer transition-colors"
+                    :class="isHotelAssignedToTarget(hotel.id)
+                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                      : 'bg-indigo-600 hover:bg-indigo-700 text-white'"
+                    :title="isHotelAssignedToTarget(hotel.id) ? '点击取消该住店锚点' : '将该酒店设为所选晚的入住酒店并重排'"
+                    @click="handleSelectHotelAnchor(hotel)"
                   >
-                    设为起终点
+                    {{ isHotelAssignedToTarget(hotel.id)
+                      ? (store.days > 1 && selectedHotelDay > 0 ? `✓ D${selectedHotelDay}晚 · 取消` : '✓ 全程住店 · 取消')
+                      : (store.days > 1 && selectedHotelDay > 0 ? `住 D${selectedHotelDay} 晚` : '全程住这家') }}
                   </button>
                 </div>
+              </div>
+
+              <!-- 自定义任意酒店名（支持高德实时输入联想匹配） -->
+              <div class="pt-0.5">
+                <PoiSuggestInput
+                  v-model="customHotelInput"
+                  :city="store.city || store.compiled?.city || ''"
+                  kind="hotel"
+                  :placeholder="store.days > 1 && selectedHotelDay > 0
+                    ? `输入酒店名联想匹配，指定住 D${selectedHotelDay} 晚`
+                    : '输入酒店名联想匹配（如 维也纳 / 全季）'"
+                  button-label="指定"
+                  :disabled="store.anchorResolving"
+                  @select="handleSelectCustomHotelSuggestion"
+                  @submit="handleApplyCustomHotel"
+                />
               </div>
             </template>
 

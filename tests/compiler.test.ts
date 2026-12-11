@@ -246,4 +246,33 @@ test('组合 A+B：三策略交通费差异、起终点硬锚点锁定与真实�
     ],
   })
   assert.equal(weatherCompiled.dayPlans[1]?.weather?.isRainy, true, 'Day 2 应携带真实雨天预报')
+
+  const dailyStart = { ...chengdu.pois[0]!, id: 'anchor-start-hotel', name: '太古里酒店', isAnchor: 'start' as const, anchorScope: 'daily' as const }
+  const dailyEnd = { ...chengdu.pois[0]!, id: 'anchor-end-hotel', name: '太古里酒店', isAnchor: 'end' as const, anchorScope: 'daily' as const }
+  const dailyAnchored = compileItinerary({
+    city: chengdu.city,
+    days: 2,
+    pois: chengdu.pois.slice(0, 6),
+    startAnchor: dailyStart,
+    endAnchor: dailyEnd,
+  })
+  assert.equal(dailyAnchored.dayPlans.length, 2)
+  for (const dp of dailyAnchored.dayPlans) {
+    assert.equal(dp.nodes[0]?.poi.id, 'anchor-start-hotel', `Day ${dp.dayIndex} 首站应为每日酒店起点`)
+    assert.equal(dp.nodes[dp.nodes.length - 1]?.poi.id, 'anchor-end-hotel', `Day ${dp.dayIndex} 末站应为每日酒店终点`)
+  }
+
+  // 按晚换酒店自动衔接：D1 晚住酒店 A，D2 晚住酒店 B => Day 2 起点自动继承酒店 A，终点为酒店 B
+  const hotelA = { ...chengdu.pois[0]!, id: 'hotel-a', name: '太古里酒店A' }
+  const hotelB = { ...chengdu.pois[4]!, id: 'hotel-b', name: '青城山民宿B' }
+  const multiHotel = compileItinerary({
+    city: chengdu.city,
+    days: 2,
+    pois: chengdu.pois.slice(0, 6),
+    dayHotels: { 1: hotelA, 2: hotelB },
+  })
+  assert.equal(multiHotel.dayPlans[0]?.nodes[0]?.poi.name, '太古里酒店A', 'Day 1 首站应从酒店 A 出发')
+  assert.equal(multiHotel.dayPlans[0]?.nodes[multiHotel.dayPlans[0]!.nodes.length - 1]?.poi.name, '太古里酒店A', 'Day 1 末站应入住酒店 A')
+  assert.equal(multiHotel.dayPlans[1]?.nodes[0]?.poi.name, '太古里酒店A', 'Day 2 起点应自动继承昨晚的酒店 A')
+  assert.equal(multiHotel.dayPlans[1]?.nodes[multiHotel.dayPlans[1]!.nodes.length - 1]?.poi.name, '青城山民宿B', 'Day 2 终点应入住酒店 B')
 })

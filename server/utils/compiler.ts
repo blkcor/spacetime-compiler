@@ -618,10 +618,21 @@ export function compileItinerary(req: CompileRequest): CompileResult {
       mustVisit: Boolean(p.mustVisit || mustVisitSet.has(p.id) || includeSet.has(p.id)),
     }))
 
+  const dayHotels = req.dayHotels ?? {}
+  const dayHotelAnchorPois: PoiItem[] = []
+  for (const [dayKey, h] of Object.entries(dayHotels)) {
+    if (!h?.location) continue
+    dayHotelAnchorPois.push(
+      { ...h, id: `hotel-start-d${dayKey}-${h.id}`, isAnchor: 'start', openTime: '00:00', closeTime: '23:59', durationMin: 15 },
+      { ...h, id: `hotel-end-d${dayKey}-${h.id}`, isAnchor: 'end', openTime: '00:00', closeTime: '23:59', durationMin: 15 },
+    )
+  }
+
   const matrixPois = [
     ...pois,
     ...(startAnchor ? [startAnchor] : []),
     ...(endAnchor ? [endAnchor] : []),
+    ...dayHotelAnchorPois,
   ]
   const matrix = buildTravelMatrix(matrixPois, pace, transportStrategy)
 
@@ -793,8 +804,39 @@ export function compileItinerary(req: CompileRequest): CompileResult {
     const { clusters, poiClusterMap } = clusterPois(bucket.pois, matrix, pace, clusterColorOffset)
     clusterColorOffset += clusters.length
 
-    const dayFixedStart = idx === 0 ? startAnchor : undefined
-    const dayFixedEnd = idx === dayBuckets.length - 1 ? endAnchor : undefined
+    const makeDayHotelAnchor = (hotel: PoiItem | undefined, role: 'start' | 'end', refDay: number): PoiItem | undefined => {
+      if (!hotel) return undefined
+      return {
+        ...hotel,
+        id: `hotel-${role}-d${refDay}-${hotel.id}`,
+        isAnchor: role,
+        anchorScope: 'daily',
+        openTime: '00:00',
+        closeTime: '23:59',
+        durationMin: 15,
+      }
+    }
+
+    const prevNightHotel = dayHotels[dayIndex - 1]
+    const tonightHotel = dayHotels[dayIndex]
+
+    // 起点优先级：首日显式交通起点（高铁/机场） > 昨晚入住酒店（自动衔接） > 首日入住酒店 > daily 起点锚点
+    const dayFixedStart = (idx === 0 && startAnchor && startAnchor.anchorScope !== 'daily')
+      ? startAnchor
+      : prevNightHotel
+        ? makeDayHotelAnchor(prevNightHotel, 'start', dayIndex - 1)
+        : (idx === 0 && tonightHotel)
+          ? makeDayHotelAnchor(tonightHotel, 'start', dayIndex)
+          : (startAnchor && (startAnchor.anchorScope === 'daily' || idx === 0) ? startAnchor : undefined)
+
+    // 终点优先级：末日显式返程终点（机场/高铁） > 今晚入住酒店 > 末日沿用昨晚酒店 > daily 终点锚点
+    const dayFixedEnd = (idx === dayBuckets.length - 1 && endAnchor && endAnchor.anchorScope !== 'daily')
+      ? endAnchor
+      : tonightHotel
+        ? makeDayHotelAnchor(tonightHotel, 'end', dayIndex)
+        : (idx === dayBuckets.length - 1 && prevNightHotel)
+          ? makeDayHotelAnchor(prevNightHotel, 'end', dayIndex - 1)
+          : (endAnchor && (endAnchor.anchorScope === 'daily' || idx === dayBuckets.length - 1) ? endAnchor : undefined)
 
     const ordered = req.preserveOrder
       ? [
@@ -859,6 +901,7 @@ export function compileItinerary(req: CompileRequest): CompileResult {
     transportStrategy,
     startAnchor,
     endAnchor,
+    dayHotels: Object.keys(dayHotels).length > 0 ? dayHotels : undefined,
     weatherAdjusted,
     weatherSummary,
     rawOrderIds: pois.map(p => p.id),

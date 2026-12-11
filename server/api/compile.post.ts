@@ -38,6 +38,7 @@ export default defineEventHandler(async (event) => {
     transportStrategy: body.transportStrategy,
     startAnchor: body.startAnchor,
     endAnchor: body.endAnchor,
+    dayHotels: body.dayHotels,
     weatherForecasts,
     preserveOrder: body.preserveOrder,
     durationOverrides: body.durationOverrides,
