@@ -1,0 +1,28 @@
+components/PoiSuggestInput.vue
+  h_fa29cf620cb303 32,34,38-39,43-84,98,110,122,127-128,132-140,142,148,152,159-161,168,175,178-189,192-195,200,218-221,225-228,234-239,241-253,255-273,275-276
+components/StudioDesktop.vue
+  h_fa29cf620cb303 132,302,305,445,447-448,450-483,485-508,510,512,514-521,523-524,526-527,529,531-537,539-540,543-546,548-551,553-559,561-568,570-576,580-592,713,1079-1089,1149,1157-1160,1165,1171,1175-1176,1208,1210-1229,1232-1233,1236,1240,1244,1253-1272,1275-1276,1279,1283,1287,1393,1562,1740
+components/TimelineEditor.vue
+  h_fa29cf620cb303 20-45,196-199,204,252-341
+composables/useAmapMap.ts
+  h_fa29cf620cb303 353,356,358,364-367,657-662,962-964,966-968,1025
+server/utils/compiler.ts
+  h_fa29cf620cb303 598
+server/utils/llmParser.ts
+  h_fa29cf620cb303 71-72,79,81,140-142,252-269,308-312,314,358-363,365,372
+stores/itinerary.ts
+  h_fa29cf620cb303 73,156-175,288,335,729-737,739,1006-1007,1301-1302,1366
+tests/compiler.test.ts
+  h_fa29cf620cb303 153-154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "bfccf41498de3941de244ec7ac3d9a9c5e406783",
+  "prompts": {},
+  "humans": {
+    "h_fa29cf620cb303": {
+      "author": "chenzilong <chenzilong@xiaohongshu.com>"
+    }
+  }
+}
