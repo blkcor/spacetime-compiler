@@ -17,6 +17,32 @@ const emit = defineEmits<{
 const dragFromIndex = ref<number | null>(null)
 const dragOverIndex = ref<number | null>(null)
 
+const timePopoverOpen = ref(false)
+const TIME_QUICK_PRESETS = [
+  { label: '早鸟', value: '08:00' },
+  { label: '经典', value: '09:30' },
+  { label: '睡懒觉', value: '10:30' },
+  { label: '午后', value: '13:30' },
+]
+const HOUR_OPTIONS = ['07', '08', '09', '10', '11', '12', '13', '14', '15', '16', '17', '18']
+const MINUTE_OPTIONS = ['00', '15', '30', '45']
+
+const currentHour = computed(() => store.startTime.split(':')[0] || '09')
+const currentMinute = computed(() => store.startTime.split(':')[1] || '30')
+
+function selectStartTime(nextTime: string, closePopover = false) {
+  if (closePopover) timePopoverOpen.value = false
+  void store.setStartTime(nextTime)
+}
+
+function selectHour(hh: string) {
+  selectStartTime(`${hh}:${currentMinute.value}`, false)
+}
+
+function selectMinute(mm: string) {
+  selectStartTime(`${currentHour.value}:${mm}`, true)
+}
+
 const STRATEGY_OPTIONS: Array<{ value: TransportStrategy; label: string; title: string }> = [
   { value: 'budget', label: '省钱', title: '优先地铁与步行，压低交通费用' },
   { value: 'balanced', label: '均衡', title: '短途步行/地铁，跨区打车' },
@@ -167,15 +193,15 @@ function adjustDuration(node: TimelineNode, delta: number) {
 
 <template>
   <section class="glass-panel rounded-3xl px-4 py-3 flex flex-col gap-2.5">
-    <!-- 轨道顶栏：多日标签 + 极简图例 -->
-    <div class="flex items-center justify-between gap-3 flex-wrap">
-      <div class="flex items-center gap-2 flex-wrap">
-        <div v-if="store.dayPlans.length > 1" class="flex items-center gap-1.5 flex-wrap">
+    <!-- 轨道顶栏：多日标签（单行横向滚动防止推高底栏遮挡面板） + 极简图例 -->
+    <div class="flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2 min-w-0 flex-1 overflow-x-auto pb-0.5">
+        <div v-if="store.dayPlans.length > 1" class="flex items-center gap-1.5 flex-nowrap shrink-0">
           <button
             v-for="dp in store.dayPlans"
             :key="dp.dayIndex"
             type="button"
-            class="px-3 py-1 rounded-full text-xs font-medium border cursor-pointer transition-all inline-flex items-center gap-1.5"
+            class="px-3 py-1 rounded-full text-xs font-medium border cursor-pointer transition-all inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             :class="store.effectiveTimelineDayIndex === dp.dayIndex
               ? 'bg-stone-900 border-stone-900 text-white shadow-sm'
               : 'bg-stone-100/90 border-transparent text-stone-600 hover:bg-stone-200/70 hover:text-stone-900'"
@@ -223,7 +249,96 @@ function adjustDuration(node: TimelineNode, delta: number) {
         </span>
       </div>
 
-      <div class="flex items-center gap-2.5 text-[11px] text-stone-500">
+      <div class="flex items-center gap-2.5 text-[11px] text-stone-500 shrink-0">
+        <!-- AI 建议出发时间（可一键微调并实时重算整条时间轴） -->
+        <PopoverRoot v-model:open="timePopoverOpen">
+          <PopoverTrigger as-child>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[10px] font-medium cursor-pointer transition-all"
+              :class="store.startTimeEditedByUser
+                ? 'bg-white border-stone-300 text-stone-800 hover:border-stone-500'
+                : 'bg-amber-50/90 border-amber-200 text-amber-900 hover:bg-amber-100/70'"
+              :title="store.startTimeSuggestionReason"
+            >
+              <span :class="store.startTimeEditedByUser ? 'i-lucide-clock' : 'i-lucide-sparkles'" class="text-[11px]" />
+              <span>{{ store.startTimeEditedByUser ? `${store.startTime} 出发` : `建议 ${store.startTime} 出发` }}</span>
+              <span class="i-lucide-chevron-down text-[10px] opacity-65" />
+            </button>
+          </PopoverTrigger>
+          <PopoverPortal>
+            <PopoverContent
+              side="top"
+              align="end"
+              :side-offset="8"
+              class="z-50 rounded-2xl bg-white/96 backdrop-blur-xl border border-stone-900/10 shadow-[0_16px_42px_-10px_rgba(15,23,42,0.24)] p-3 w-[256px] space-y-2.5 focus:outline-none"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-semibold text-stone-800">每日出发时间</span>
+                <span class="text-xs font-mono font-bold text-stone-900 bg-stone-100 px-2 py-0.5 rounded-full">
+                  {{ store.startTime }}
+                </span>
+              </div>
+
+              <p class="text-[10px] text-amber-900/90 bg-amber-50/90 border border-amber-200/70 rounded-xl px-2.5 py-1.5 leading-snug">
+                {{ store.startTimeSuggestionReason }}
+              </p>
+
+              <div class="grid grid-cols-2 gap-1.5">
+                <button
+                  v-for="item in TIME_QUICK_PRESETS"
+                  :key="item.value"
+                  type="button"
+                  class="px-2.5 py-1.5 rounded-xl text-[11px] border flex items-center justify-between cursor-pointer transition-all"
+                  :class="store.startTime === item.value
+                    ? 'bg-stone-900 border-stone-900 text-white font-medium'
+                    : 'bg-stone-50 border-stone-200/80 hover:border-stone-400 text-stone-700'"
+                  @click="selectStartTime(item.value, true)"
+                >
+                  <span>{{ item.label }}</span>
+                  <span class="font-mono text-[10px] opacity-80">{{ item.value }}</span>
+                </button>
+              </div>
+
+              <div class="space-y-1">
+                <div class="text-[10px] font-medium text-stone-400">小时</div>
+                <div class="grid grid-cols-6 gap-1">
+                  <button
+                    v-for="hh in HOUR_OPTIONS"
+                    :key="hh"
+                    type="button"
+                    class="py-1 rounded-lg font-mono text-[11px] cursor-pointer transition-all"
+                    :class="currentHour === hh
+                      ? 'bg-stone-900 text-white font-semibold'
+                      : 'bg-stone-50 hover:bg-stone-100 text-stone-700'"
+                    @click="selectHour(hh)"
+                  >
+                    {{ hh }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="space-y-1">
+                <div class="text-[10px] font-medium text-stone-400">分钟</div>
+                <div class="grid grid-cols-4 gap-1">
+                  <button
+                    v-for="mm in MINUTE_OPTIONS"
+                    :key="mm"
+                    type="button"
+                    class="py-1 rounded-lg font-mono text-[11px] cursor-pointer transition-all"
+                    :class="currentMinute === mm
+                      ? 'bg-stone-900 text-white font-semibold'
+                      : 'bg-stone-50 hover:bg-stone-100 text-stone-700'"
+                    @click="selectMinute(mm)"
+                  >
+                    :{{ mm }}
+                  </button>
+                </div>
+              </div>
+            </PopoverContent>
+          </PopoverPortal>
+        </PopoverRoot>
+
         <!-- 省钱 / 均衡 / 省力 三策略切换 -->
         <div class="flex items-center bg-stone-100 p-0.5 rounded-full">
           <button

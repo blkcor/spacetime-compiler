@@ -70,6 +70,7 @@ export const useItineraryStore = defineStore('itinerary', () => {
   /** 0 = 全部多日总览；1..N = 聚焦第 N 天 */
   const activeDayIndex = ref<number>(1)
   const startTime = ref<string>('09:30')
+  const startTimeEditedByUser = ref<boolean>(false)
   const pace = ref<number>(45)
   const transportStrategy = ref<TransportStrategy>('balanced')
   const startAnchor = ref<PoiItem | null>(null)
@@ -150,6 +151,26 @@ export const useItineraryStore = defineStore('itinerary', () => {
 
   const activeDayNodes = computed<TimelineNode[]>(() => {
     return currentDayPlan.value?.nodes ?? compiled.value?.nodes ?? []
+  })
+
+  const startTimeSuggestionReason = computed<string>(() => {
+    if (startTimeEditedByUser.value) {
+      return `已按你指定的 ${startTime.value} 重新排期，可随时微调`
+    }
+    if (currentDayPlan.value?.isExcursionDay) {
+      return '本日含远郊专线车程，建议提早出发留足游览时间'
+    }
+    if (pace.value >= 65) {
+      return '松弛慢游节奏，避开早高峰从容出发'
+    }
+    if (pace.value <= 30) {
+      return '紧凑打卡节奏，早鸟出发可覆盖更多核心站点'
+    }
+    const firstNonAnchor = activeDayNodes.value.find(n => !n.poi.isAnchor)
+    if (firstNonAnchor && firstNonAnchor.poi.openTime && firstNonAnchor.poi.openTime !== '00:00') {
+      return `结合首站开门时间（${firstNonAnchor.poi.openTime}）与路网节奏动态建议`
+    }
+    return '结合当日景点开放时段与通勤节奏动态建议'
   })
 
   const retainedOutliers = computed<SpatialIsland[]>(() =>
@@ -264,6 +285,7 @@ export const useItineraryStore = defineStore('itinerary', () => {
     days.value = 1
     activeDayIndex.value = 1
     activeNodeIndex.value = 0
+    startTimeEditedByUser.value = false
     rawInputText.value = ''
     rawPois.value = []
     compiled.value = null
@@ -310,6 +332,7 @@ export const useItineraryStore = defineStore('itinerary', () => {
     city.value = parsed.city
     days.value = parsed.days || 1
     startTime.value = parsed.startTime
+    startTimeEditedByUser.value = false
     pace.value = parsed.pace
     rawPois.value = parsed.pois
     parserSource.value = parsed.parserSource
@@ -703,8 +726,17 @@ export const useItineraryStore = defineStore('itinerary', () => {
     }
   }
 
+  async function setStartTime(nextTime: string) {
+    if (!nextTime || startTime.value === nextTime) return
+    startTime.value = nextTime
+    startTimeEditedByUser.value = true
+    if (compiled.value) {
+      await compileCurrent(false)
+    }
+  }
+
   async function setDays(newDays: number) {
-    const clamped = Math.min(7, Math.max(1, Math.round(newDays)))
+    const clamped = Math.min(14, Math.max(1, Math.round(newDays)))
     if (clamped === days.value) return
     days.value = clamped
     await compileCurrent(false)
@@ -971,7 +1003,8 @@ export const useItineraryStore = defineStore('itinerary', () => {
 
   /** 一键将远郊跨区点拆成独立新一天（非暴力解法 1） */
   async function splitOutliersToNewDay() {
-    const nextDays = Math.min(7, Math.max(2, days.value + 1))
+    const nextDays = Math.min(14, Math.max(2, days.value + 1))
+    if (nextDays === days.value) return
     days.value = nextDays
     await compileCurrent(false)
     activeDayIndex.value = 0
@@ -1265,6 +1298,8 @@ export const useItineraryStore = defineStore('itinerary', () => {
     retainedOutliers,
     parkedIslands,
     startTime,
+    startTimeEditedByUser,
+    startTimeSuggestionReason,
     pace,
     transportStrategy,
     startAnchor,
@@ -1328,6 +1363,7 @@ export const useItineraryStore = defineStore('itinerary', () => {
     parseFromInput,
     refineWithChat,
     compileCurrent,
+    setStartTime,
     setDays,
     setTransportStrategy,
     setAnchorByQuery,

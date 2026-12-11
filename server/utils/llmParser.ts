@@ -68,15 +68,17 @@ const CITY_PATTERNS: Array<{ city: string; pattern: RegExp }> = [
   { city: '昆明', pattern: /昆明|滇池|石林|翠湖/ },
   { city: '天津', pattern: /天津|五大道|意式风情|天津之眼/ },
   { city: '哈尔滨', pattern: /哈尔滨|中央大街|冰雪大世界|索菲亚/ },
+  { city: '阿勒泰', pattern: /阿勒泰|喀纳斯|禾木|白哈巴|五彩滩|可可托海/ },
+  { city: '新疆', pattern: /新疆|乌鲁木齐|伊犁|赛里木湖|吐鲁番|喀什/ },
 ]
 
 export function detectCityFromText(text: string, cityHint?: string): string {
   for (const item of CITY_PATTERNS) {
     if (item.pattern.test(text)) return item.city
   }
-  const explicitMatch = text.match(/(?:去|到|在|逛|游)\s*([\u4e00-\u9fa5]{2,4})(?:市|玩|旅|逛|出差|呆|待|\d|一|二|两|三|四|五|六|七)/)
+  const explicitMatch = text.match(/(?:去|到|在|逛|游)\s*([\u4e00-\u9fa5]{2,4}?)(?:市|省|自治区|玩|旅|逛|出差|呆|待|\d|一|二|两|三|四|五|六|七)/)
   if (explicitMatch && explicitMatch[1] && !/周末|假期|附近|市区|周边/.test(explicitMatch[1])) {
-    return explicitMatch[1]
+    return explicitMatch[1].replace(/[玩游逛市省]+$/, '') || explicitMatch[1]
   }
   if (cityHint) return cityHint
   return '上海'
@@ -135,6 +137,9 @@ function detectStartTime(text: string): string {
     const mm = hourMatch[2] ? '30' : '00'
     return `${hh}:${mm}`
   }
+  if (/午后|下午开始|下午出发|夜游为主/.test(text)) return '13:30'
+  if (/睡懒觉|松弛|慢慢|休闲|不赶|躺平|慢游|轻松|别太累/.test(text)) return '10:30'
+  if (/特种兵|早起|早鸟|赶早|新疆|阿勒泰|川西|自驾|长途/.test(text)) return '08:30'
   return '09:30'
 }
 
@@ -244,12 +249,24 @@ function buildLocalClarifyResult(text: string, mode: 'clarify' | 'rewrite'): Cla
     ? concreteCount < 3 && mentionedHits < 3
     : true
 
-  const cityAnchors = CITY_FALLBACK_ANCHORS[city] ?? [
-    { label: `🏛️ ${city}地标人文`, poiName: `${city}博物馆`, hint: '文化核心' },
-    { label: `🏮 ${city}老街烟火`, poiName: `${city}步行街`, hint: 'Citywalk' },
-    { label: `🌿 ${city}自然风光`, poiName: `${city}核心景区`, hint: '经典打卡' },
-    { label: `🍜 ${city}本地美食街`, poiName: `${city}美食街`, hint: '地道风味' },
-  ]
+  const mustMatch = text.match(/([\u4e00-\u9fa5]{2,10}?)(?:是我必须去的|是必去的|必须去|一定要去|必去)/)
+  const userMustPlace = mustMatch?.[1]?.replace(/^(?:其中|尤其|特别是|并且|而且|还有)/, '').trim()
+
+  const cityAnchors = CITY_FALLBACK_ANCHORS[city] ?? (
+    city === '阿勒泰' || city === '新疆'
+      ? [
+          { label: '🏔️ 喀纳斯景区', poiName: '喀纳斯景区', hint: '阿勒泰核心风光' },
+          { label: '🏡 禾木村', poiName: '禾木村', hint: '晨雾木屋与日落' },
+          { label: '🌅 五彩滩', poiName: '五彩滩景区', hint: '雅丹日落机位' },
+          { label: '🌲 可可托海', poiName: '可可托海景区', hint: '峡谷秘境' },
+        ]
+      : [
+          { label: `🏛️ ${city}地标人文`, poiName: `${city}博物馆`, hint: '文化核心' },
+          { label: `🏮 ${city}老街烟火`, poiName: `${city}步行街`, hint: 'Citywalk' },
+          { label: `🌿 ${city}自然风光`, poiName: `${city}风景区`, hint: '经典打卡' },
+          { label: `🍜 ${city}本地美食街`, poiName: `${city}美食街`, hint: '地道风味' },
+        ]
+  )
 
   const groups: ClarifyGroup[] = [
     {
@@ -288,9 +305,13 @@ function buildLocalClarifyResult(text: string, mode: 'clarify' | 'rewrite'): Cla
     },
   ]
 
-  const anchorSample = cityAnchors.slice(0, Math.min(4, Math.max(2, days + 1))).map(a => a.poiName).join('、')
+  const anchorNames = cityAnchors.slice(0, Math.min(4, Math.max(2, days + 1))).map(a => a.poiName)
+  if (userMustPlace && !anchorNames.some(n => n.includes(userMustPlace) || userMustPlace.includes(n))) {
+    anchorNames.unshift(userMustPlace)
+  }
+  const anchorSample = anchorNames.join('、')
   const paceText = pace <= 30 ? '偏紧凑特种兵节奏' : pace >= 65 ? '松弛感慢游节奏' : '张弛有度的均衡节奏'
-  const suggestedPrompt = `计划去${city}玩 ${days} 天，每天约 ${startTime} 出发，偏好${paceText}。必去清单包含：${anchorSample}；希望按片区顺路串联、减少跨区折返，如果包含远郊景点请单独安排成专线日，穿插本地特色美食与特色茶馆/咖啡馆。`
+  const suggestedPrompt = `计划去${city}玩 ${days} 天，每天约 ${startTime} 出发，偏好${paceText}。必去清单包含：${anchorSample}；希望按片区顺路串联、减少跨区折返，如果包含远郊景点请单独安排成专线日，穿插本地特色美食。`
 
   return {
     needsClarification,
@@ -334,20 +355,21 @@ export async function clarifyItineraryIntent(
 
   const systemPrompt = [
     '你是“物理时空编译器”的意图澄清与需求补全助手。',
-    '用户往往只输入了一个城市或模糊想法（如“我想去成都玩三天”“我想去重庆玩一周”）。',
-    '请你根据目标城市，简洁快速地输出 JSON：',
-    '1. 判断 city、days(1-7)、startTime(HH:MM)、pace(0-100)。如果用户已说“一周”则 days=7。',
-    '2. 生成 5~6 个该城市最真实、有代表性、覆盖市区与经典远郊的“心动地点锚点”（poiName 必须为高德地图可搜到的真实具体地名，严禁写“某地标人文”这类泛称）。',
-    '3. 生成一段 60~100 字、自然可直接编辑并用于时空编译的完整需求描述 suggestedPrompt。',
+    '用户往往只输入了一个目的地或简短想法（如“我想去新疆玩5天，阿勒泰是我必须去的”）。',
+    '请你根据用户原话，简洁快速地输出 JSON：',
+    '1. 判断 city（若用户指定了某地区如“阿勒泰”，优先锁定该具体目的地或主城市）、days(1-7)、startTime(HH:MM)、pace(0-100)。如果用户已说“一周”则 days=7。',
+    '2. 必须完整保留用户原话中点名的所有必去地点和硬约束（严禁丢弃用户明确要求的必去地！）。',
+    '3. 生成 5~6 个该目的地最真实、有代表性、覆盖核心与经典远郊的“心动地点锚点”（poiName 必须为高德地图可搜到的真实具体地名，严禁编造“某博物馆/某步行街/某核心景区”这类泛称）。',
+    '4. 生成一段 70~130 字、自然可直接用于时空编译的完整需求描述 suggestedPrompt（包含用户指定的必去地 + 顺路推荐的真实景点与特色美食）。',
     '严格输出合法 JSON，不含 Markdown 代码块：',
-    '{"city":"重庆","days":7,"startTime":"09:30","pace":50,"reason":"...","anchors":[{"label":"🏮 洪崖洞","poiName":"洪崖洞民俗风貌区","hint":"赛博夜景"}],"suggestedPrompt":"..."}',
+    '{"city":"阿勒泰","days":5,"startTime":"09:30","pace":50,"reason":"...","anchors":[{"label":"🏔️ 喀纳斯景区","poiName":"喀纳斯景区","hint":"核心风光"}],"suggestedPrompt":"..."}',
   ].join('\n')
 
   try {
     const resp = await openai.client.chat.completions.create({
       model: openai.model,
       temperature: 0.3,
-      max_tokens: 520,
+      max_tokens: 1100,
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: systemPrompt },

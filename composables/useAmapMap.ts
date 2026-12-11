@@ -350,15 +350,19 @@ export function useAmapMap(
     void hydrateRoadGeometries(payload)
   }
 
-  function focusOnPoi(poi: PoiItem) {
+  function focusOnPoint(point: GeoPoint, zoom = 13.5) {
     if (!mapReady.value) return
     if (engineMode.value === 'amap' && amapInstance) {
-      amapInstance.setZoomAndCenter(14, [poi.location.lng, poi.location.lat], false, 400)
+      amapInstance.setZoomAndCenter(zoom, [point.lng, point.lat], false, 450)
     } else if (leafletMap) {
-      leafletMap.flyTo([poi.location.lat, poi.location.lng], Math.max(leafletMap.getZoom(), 13.5), {
+      leafletMap.flyTo([point.lat, point.lng], zoom, {
         duration: 0.45,
       })
     }
+  }
+
+  function focusOnPoi(poi: PoiItem) {
+    focusOnPoint(poi.location, 14)
   }
 
   function getLegPathLngLat(from: GeoPoint, to: GeoPoint, mode: TransportMode): [number, number][] {
@@ -650,11 +654,12 @@ export function useAmapMap(
       if (showHotelHub && hotelHub && !options?.compact) {
         L.circle([hotelHub.center.lat, hotelHub.center.lng], {
           radius: hotelHub.radiusMeters,
-          color: '#4338CA',
-          weight: 2,
-          dashArray: '6 6',
-          fillColor: '#6366F1',
-          fillOpacity: 0.12,
+          color: '#7C3AED',
+          weight: 3,
+          opacity: 0.9,
+          dashArray: '8 6',
+          fillColor: '#8B5CF6',
+          fillOpacity: 0.22,
         }).addTo(leafletLayerGroup)
 
         const hubIcon = L.divIcon({
@@ -954,11 +959,13 @@ export function useAmapMap(
         addOverlay(new AMapNS.Circle({
           center: [hotelHub.center.lng, hotelHub.center.lat],
           radius: hotelHub.radiusMeters,
-          strokeColor: '#4338CA',
-          strokeWeight: 2,
+          strokeColor: '#7C3AED',
+          strokeWeight: 3,
+          strokeOpacity: 0.9,
           strokeStyle: 'dashed',
-          fillColor: '#6366F1',
-          fillOpacity: 0.12,
+          fillColor: '#8B5CF6',
+          fillOpacity: 0.22,
+          zIndex: 180,
         }))
         addOverlay(new AMapNS.Marker({
           position: [hotelHub.center.lng, hotelHub.center.lat],
@@ -1015,6 +1022,7 @@ export function useAmapMap(
     initMap,
     renderMap,
     focusOnPoi,
+    focusOnPoint,
     destroyMap,
   }
 }

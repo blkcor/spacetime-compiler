@@ -595,7 +595,7 @@ export function compileItinerary(req: CompileRequest): CompileResult {
   const startTime = req.startTime || '09:30'
   const pace = typeof req.pace === 'number' ? Math.min(100, Math.max(0, req.pace)) : 45
   const transportStrategy: TransportStrategy = req.transportStrategy ?? 'balanced'
-  const requestedDays = Math.min(7, Math.max(1, Math.round(req.days ?? 1)))
+  const requestedDays = Math.min(14, Math.max(1, Math.round(req.days ?? 1)))
   const startMin = parseTimeToMin(startTime, 570)
 
   const startAnchor: PoiItem | undefined = req.startAnchor

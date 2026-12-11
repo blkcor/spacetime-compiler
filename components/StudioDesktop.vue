@@ -1,45 +1,8 @@
 <script setup lang="ts">
-import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import type { PoiSuggestion } from '~/components/PoiSuggestInput.vue'
 import type { ClarificationSelection, HotelCandidate, PoiItem } from '~/shared/types/itinerary'
 
 const store = useItineraryStore()
-
-const timePopoverOpen = ref(false)
-const daysPopoverOpen = ref(false)
-
-const TIME_QUICK_PRESETS = [
-  { label: '早鸟', value: '08:00' },
-  { label: '经典', value: '09:30' },
-  { label: '睡懒觉', value: '10:30' },
-  { label: '午后', value: '13:30' },
-]
-const HOUR_OPTIONS = ['07', '08', '09', '10', '11', '12', '13', '14', '15', '16', '17', '18']
-const MINUTE_OPTIONS = ['00', '15', '30', '45']
-
-const currentHour = computed(() => store.startTime.split(':')[0] || '09')
-const currentMinute = computed(() => store.startTime.split(':')[1] || '30')
-
-function selectStartTime(nextTime: string, closePopover = false) {
-  store.startTime = nextTime
-  if (closePopover) timePopoverOpen.value = false
-  if (store.compiled) {
-    store.compileCurrent(false)
-  }
-}
-
-function selectHour(hh: string) {
-  selectStartTime(`${hh}:${currentMinute.value}`, false)
-}
-
-function selectMinute(mm: string) {
-  selectStartTime(`${currentHour.value}:${mm}`, true)
-}
-
-function selectDays(d: number) {
-  daysPopoverOpen.value = false
-  store.setDays(d)
-}
 
 const mapContainerRef = ref<HTMLElement | null>(null)
 const leftTab = ref<'feed' | 'islands' | 'history'>('feed')
@@ -166,7 +129,7 @@ function toggleRoutePreview() {
   }, 4200)
 }
 
-const { mapReady, initMap, renderMap, focusOnPoi, destroyMap } = useAmapMap(
+const { mapReady, initMap, renderMap, focusOnPoi, focusOnPoint, destroyMap } = useAmapMap(
   mapContainerRef,
   (idx, dayIdx) => {
     stopRoutePreview()
@@ -336,9 +299,10 @@ async function handleSelectAnchorSuggestion(role: 'start' | 'end', item: PoiSugg
 
 async function handleToggleHotelHub() {
   await store.toggleHotelHubOnMap()
-  if (store.showHotelHubOnMap) {
+  if (store.showHotelHubOnMap && store.hotelHub) {
     leftTab.value = 'islands'
     leftPanelOpen.value = true
+    focusOnPoint(store.hotelHub.center, 13.5)
   }
 }
 
@@ -478,149 +442,155 @@ function handleToggleHistoryRecord(recordId: string) {
     <!-- 全屏浅色旅行杂志风高德地图画布 -->
     <div ref="mapContainerRef" class="absolute inset-0 z-0 h-full w-full" />
 
-    <!-- 中央顶部极简路线切换胶囊（仅编译后呈现，克制留白） -->
+    <!-- 顶部自适应工具栏（自动避让左侧面板，绝不与右侧突发模拟/伴游按钮碰撞） -->
     <div
-      v-if="store.compiled"
-      class="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-20 hidden lg:flex items-center"
+      class="pointer-events-none absolute top-4 right-4 z-20 flex items-center justify-end gap-2 transition-[left] duration-200"
+      :class="leftPanelOpen ? 'left-[384px]' : 'left-[210px]'"
     >
-      <div class="pointer-events-auto glass-pill rounded-full px-2 py-1.5 flex items-center gap-2">
-        <!-- 优化前后对比 -->
-        <div class="flex items-center bg-stone-100 p-0.5 rounded-full">
-          <button
-            type="button"
-            class="px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer"
-            :class="store.compareMode === 'spiderweb'
-              ? 'bg-white text-rose-600 shadow-sm'
-              : 'text-stone-500 hover:text-stone-800'"
-            @click="store.compareMode = 'spiderweb'"
-          >
-            优化前
-          </button>
-          <button
-            type="button"
-            class="px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer"
-            :class="store.compareMode === 'compiled'
-              ? 'bg-stone-900 text-white shadow-sm'
-              : 'text-stone-500 hover:text-stone-800'"
-            @click="store.compareMode = 'compiled'"
-          >
-            优化后
-          </button>
-        </div>
-
-        <!-- 多日视角切换 -->
-        <div
-          v-if="store.dayPlans.length > 1 && store.compareMode === 'compiled'"
-          class="flex items-center gap-0.5 bg-stone-100 p-0.5 rounded-full"
-        >
-          <button
-            type="button"
-            class="px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-all"
-            :class="store.activeDayIndex === 0
-              ? 'bg-white text-stone-900 shadow-sm'
-              : 'text-stone-500 hover:text-stone-800'"
-            @click="store.activeDayIndex = 0"
-          >
-            全部{{ store.dayPlans.length }}天
-          </button>
-          <button
-            v-for="dp in store.dayPlans"
-            :key="dp.dayIndex"
-            type="button"
-            class="px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-all inline-flex items-center gap-1"
-            :class="store.activeDayIndex === dp.dayIndex
-              ? 'bg-white text-stone-900 shadow-sm'
-              : 'text-stone-500 hover:text-stone-800'"
-            @click="store.activeDayIndex = dp.dayIndex; store.activeNodeIndex = 0"
-          >
-            <span class="w-1.5 h-1.5 rounded-full" :style="{ backgroundColor: dp.themeColor }" />
-            D{{ dp.dayIndex }}
-          </button>
-        </div>
-
-        <!-- 实景预览快捷入口 -->
-        <button
-          v-if="store.compareMode === 'compiled' && activeSpotlightNode"
-          type="button"
-          class="px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-all inline-flex items-center gap-1"
-          :class="previewPlaying
-            ? 'bg-orange-600 text-white shadow-sm'
-            : spotlightOpen
-              ? 'bg-stone-900 text-white shadow-sm'
-              : 'bg-stone-100 text-stone-700 hover:bg-stone-200/80'"
-          :title="spotlightOpen ? '收起地点实景卡片' : '打开地点实景与口碑卡片'"
-          @click="spotlightOpen = !spotlightOpen; if (!spotlightOpen) stopRoutePreview()"
-        >
-          <span :class="previewPlaying ? 'i-lucide-pause' : 'i-lucide-images'" class="text-xs" />
-          <span>{{ previewPlaying ? '预览中' : '实景口碑' }}</span>
-        </button>
-
-        <!-- 最优住店热区快捷开关 -->
-        <button
-          v-if="store.compareMode === 'compiled'"
-          type="button"
-          class="px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-all inline-flex items-center gap-1"
-          :class="store.showHotelHubOnMap
-            ? 'bg-indigo-600 text-white shadow-sm'
-            : 'bg-stone-100 text-stone-700 hover:bg-stone-200/80'"
-          :disabled="store.hotelHubLoading"
-          title="基于全部点位空间重心反推最优住店商圈与高分酒店"
-          @click="handleToggleHotelHub()"
-        >
-          <span class="i-lucide-bed-double text-xs" />
-          <span>{{ store.hotelHubLoading ? '算热区...' : '住店热区' }}</span>
-        </button>
-
-        <!-- 人话收益摘要（耗时 + 交通费用） -->
-        <div
-          v-if="compiledMetrics"
-          class="hidden xl:flex items-center gap-2 pl-1 pr-2.5 text-xs"
-        >
-          <span class="hidden 2xl:inline-flex items-center gap-1 text-emerald-700 font-semibold">
-            <span class="i-lucide-trending-down text-xs" />
-            {{ savedTravelLabel }}
-          </span>
-          <span
-            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-            :class="store.compareMode === 'spiderweb'
-              ? 'bg-rose-50 border border-rose-200 text-rose-700'
-              : 'bg-stone-100 text-stone-700'"
-            :title="store.compareMode === 'spiderweb'
-              ? '原始乱序路线的预估交通费用'
-              : (savedTransportCostYuan > 0 ? `比原始乱序路线少花约 ¥${savedTransportCostYuan} 交通费` : '当前路线预估交通费用（含高德打车与地铁票价）')"
-          >
-            <span class="i-lucide-wallet text-[11px] opacity-75" />
-            <span>{{ currentTransportCostYuan > 0 ? `交通约 ¥${currentTransportCostYuan}` : '步行 ¥0' }}</span>
-            <span
-              v-if="store.compareMode === 'compiled' && savedTransportCostYuan > 0"
-              class="text-emerald-700 font-semibold"
-            >
-              · 省¥{{ savedTransportCostYuan }}
-            </span>
-          </span>
-          <span
-            v-if="compiledMetrics.closedConflicts > 0"
-            class="px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-medium"
-          >
-            {{ compiledMetrics.closedConflicts }} 处闭馆冲突
-          </span>
-        </div>
-      </div>
-    </div>
-
-    <!-- 右上角轻量浮岛：突发模拟微胶囊 + 手机伴游入口 -->
-    <div class="pointer-events-none absolute top-4 right-4 z-20 flex items-start gap-2">
-      <div v-if="store.compiled" class="pointer-events-auto hidden md:block">
-        <ChaosControls />
-      </div>
-      <button
-        type="button"
-        class="pointer-events-auto glass-pill rounded-full px-3.5 py-2 text-xs font-medium text-stone-800 hover:bg-white inline-flex items-center gap-1.5 cursor-pointer transition-all"
-        @click="store.deviceView = store.deviceView === 'mobile' ? 'desktop' : 'mobile'"
+      <!-- 中央路线切换胶囊（窄屏时自动横向滚或隐藏冗余多日标签，绝不折行遮挡） -->
+      <div
+        v-if="store.compiled"
+        class="hidden lg:flex flex-1 min-w-0 justify-center"
       >
-        <span class="i-lucide-smartphone text-sm text-stone-600" />
-        <span>伴游副驾</span>
-      </button>
+        <div class="pointer-events-auto glass-pill rounded-full px-2 py-1.5 flex items-center gap-1.5 max-w-full overflow-x-auto">
+          <!-- 优化前后对比 -->
+          <div class="flex items-center bg-stone-100 p-0.5 rounded-full shrink-0">
+            <button
+              type="button"
+              class="px-2.5 py-1 rounded-full text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
+              :class="store.compareMode === 'spiderweb'
+                ? 'bg-white text-rose-600 shadow-sm'
+                : 'text-stone-500 hover:text-stone-800'"
+              @click="store.compareMode = 'spiderweb'"
+            >
+              优化前
+            </button>
+            <button
+              type="button"
+              class="px-2.5 py-1 rounded-full text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
+              :class="store.compareMode === 'compiled'
+                ? 'bg-stone-900 text-white shadow-sm'
+                : 'text-stone-500 hover:text-stone-800'"
+              @click="store.compareMode = 'compiled'"
+            >
+              优化后
+            </button>
+          </div>
+
+          <!-- 多日总览快捷按钮（窄屏仅保留“全部N天”切换，宽屏 2xl 展开 D1..DN；各天切换底部时间轴始终常驻） -->
+          <div
+            v-if="store.dayPlans.length > 1 && store.compareMode === 'compiled'"
+            class="flex items-center gap-0.5 bg-stone-100 p-0.5 rounded-full shrink-0"
+          >
+            <button
+              type="button"
+              class="px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-all whitespace-nowrap"
+              :class="store.activeDayIndex === 0
+                ? 'bg-white text-stone-900 shadow-sm'
+                : 'text-stone-500 hover:text-stone-800'"
+              @click="store.activeDayIndex = 0"
+            >
+              全部{{ store.dayPlans.length }}天
+            </button>
+            <button
+              v-for="dp in store.dayPlans"
+              :key="dp.dayIndex"
+              type="button"
+              class="hidden 2xl:inline-flex px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-all items-center gap-1 whitespace-nowrap"
+              :class="store.activeDayIndex === dp.dayIndex
+                ? 'bg-white text-stone-900 shadow-sm'
+                : 'text-stone-500 hover:text-stone-800'"
+              @click="store.activeDayIndex = dp.dayIndex; store.activeNodeIndex = 0"
+            >
+              <span class="w-1.5 h-1.5 rounded-full" :style="{ backgroundColor: dp.themeColor }" />
+              D{{ dp.dayIndex }}
+            </button>
+          </div>
+
+          <!-- 实景预览快捷入口 -->
+          <button
+            v-if="store.compareMode === 'compiled' && activeSpotlightNode"
+            type="button"
+            class="px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-all inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+            :class="previewPlaying
+              ? 'bg-orange-600 text-white shadow-sm'
+              : spotlightOpen
+                ? 'bg-stone-900 text-white shadow-sm'
+                : 'bg-stone-100 text-stone-700 hover:bg-stone-200/80'"
+            :title="spotlightOpen ? '收起地点实景卡片' : '打开地点实景与口碑卡片'"
+            @click="spotlightOpen = !spotlightOpen; if (!spotlightOpen) stopRoutePreview()"
+          >
+            <span :class="previewPlaying ? 'i-lucide-pause' : 'i-lucide-images'" class="text-xs" />
+            <span>{{ previewPlaying ? '预览中' : '实景口碑' }}</span>
+          </button>
+
+          <!-- 最优住店热区快捷开关 -->
+          <button
+            v-if="store.compareMode === 'compiled'"
+            type="button"
+            class="px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-all inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+            :class="store.showHotelHubOnMap
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'bg-stone-100 text-stone-700 hover:bg-stone-200/80'"
+            :disabled="store.hotelHubLoading"
+            title="基于全部点位加权几何中位数反推最优住店商圈与高分酒店"
+            @click="handleToggleHotelHub()"
+          >
+            <span class="i-lucide-bed-double text-xs" />
+            <span>{{ store.hotelHubLoading ? '算热区...' : '住店热区' }}</span>
+          </button>
+
+          <!-- 人话收益摘要（耗时 + 交通费用） -->
+          <div
+            v-if="compiledMetrics"
+            class="hidden 2xl:flex items-center gap-2 pl-1 pr-2 text-xs shrink-0 whitespace-nowrap"
+          >
+            <span class="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+              <span class="i-lucide-trending-down text-xs" />
+              {{ savedTravelLabel }}
+            </span>
+            <span
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
+              :class="store.compareMode === 'spiderweb'
+                ? 'bg-rose-50 border border-rose-200 text-rose-700'
+                : 'bg-stone-100 text-stone-700'"
+              :title="store.compareMode === 'spiderweb'
+                ? '原始乱序路线的预估交通费用'
+                : (savedTransportCostYuan > 0 ? `比原始乱序路线少花约 ¥${savedTransportCostYuan} 交通费` : '当前路线预估交通费用（含高德打车与地铁票价）')"
+            >
+              <span class="i-lucide-wallet text-[11px] opacity-75" />
+              <span>{{ currentTransportCostYuan > 0 ? `交通约 ¥${currentTransportCostYuan}` : '步行 ¥0' }}</span>
+              <span
+                v-if="store.compareMode === 'compiled' && savedTransportCostYuan > 0"
+                class="text-emerald-700 font-semibold"
+              >
+                · 省¥{{ savedTransportCostYuan }}
+              </span>
+            </span>
+            <span
+              v-if="compiledMetrics.closedConflicts > 0"
+              class="px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-medium"
+            >
+              {{ compiledMetrics.closedConflicts }} 处闭馆冲突
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 右上角轻量浮岛：突发模拟微胶囊 + 手机伴游入口 -->
+      <div class="flex items-center gap-2 shrink-0">
+        <div v-if="store.compiled" class="pointer-events-auto hidden md:block">
+          <ChaosControls />
+        </div>
+        <button
+          type="button"
+          class="pointer-events-auto glass-pill rounded-full px-3.5 py-2 text-xs font-medium text-stone-800 hover:bg-white inline-flex items-center gap-1.5 cursor-pointer transition-all whitespace-nowrap"
+          @click="store.deviceView = store.deviceView === 'mobile' ? 'desktop' : 'mobile'"
+        >
+          <span class="i-lucide-smartphone text-sm text-stone-600" />
+          <span>伴游副驾</span>
+        </button>
+      </div>
     </div>
 
     <!-- 右侧地点实景与口碑视窗（高德风图片画廊 + 大家都在说 + 沿路线预览） -->
@@ -740,7 +710,7 @@ function handleToggleHistoryRecord(recordId: string) {
         v-else
         class="glass-panel rounded-3xl flex flex-col overflow-hidden"
         :class="store.compiled
-          ? (store.retainedOutliers.length > 0 && !store.isStreaming ? 'max-h-[calc(100vh-17.5rem)]' : 'max-h-[calc(100vh-14.5rem)]')
+          ? (store.retainedOutliers.length > 0 && !store.isStreaming ? 'max-h-[calc(100vh-19.5rem)]' : 'max-h-[calc(100vh-15.5rem)]')
           : 'max-h-[calc(100vh-2rem)]'"
       >
         <!-- 顶部：极简品牌 + 状态 + 收起按钮 -->
@@ -1106,141 +1076,17 @@ function handleToggleHistoryRecord(recordId: string) {
                 </div>
               </div>
 
-              <!-- 精简参数行（自定义编辑部风弹出选择器） + 曜石黑主按钮 -->
-              <div class="flex items-center gap-1.5">
-                <!-- 自定义天数选择 Popover -->
-                <PopoverRoot v-model:open="daysPopoverOpen">
-                  <PopoverTrigger as-child>
-                    <button
-                      type="button"
-                      class="flex items-center gap-1 bg-white border border-stone-200 hover:border-stone-400 rounded-xl px-2.5 py-2 shrink-0 text-stone-800 font-mono text-xs font-medium cursor-pointer transition-colors"
-                      title="选择行程天数"
-                    >
-                      <span>{{ store.days }}天</span>
-                      <span class="i-lucide-chevron-down text-[11px] text-stone-400" />
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverPortal>
-                    <PopoverContent
-                      side="bottom"
-                      align="start"
-                      :side-offset="6"
-                      class="z-50 rounded-2xl bg-white/96 backdrop-blur-xl border border-stone-900/10 shadow-[0_14px_38px_-10px_rgba(15,23,42,0.22)] p-2.5 w-[212px] space-y-2 focus:outline-none"
-                    >
-                      <div class="text-[10px] font-medium text-stone-400 px-0.5">行程天数</div>
-                      <div class="grid grid-cols-4 gap-1">
-                        <button
-                          v-for="d in [1, 2, 3, 4, 5, 6, 7]"
-                          :key="d"
-                          type="button"
-                          class="py-1.5 rounded-xl text-xs font-medium cursor-pointer transition-all"
-                          :class="store.days === d
-                            ? 'bg-stone-900 text-white shadow-sm'
-                            : 'bg-stone-50 hover:bg-stone-100 text-stone-700'"
-                          @click="selectDays(d)"
-                        >
-                          {{ d }}天
-                        </button>
-                      </div>
-                    </PopoverContent>
-                  </PopoverPortal>
-                </PopoverRoot>
-
-                <!-- 自定义出发时间 Popover（告别原生丑陋滚轮） -->
-                <PopoverRoot v-model:open="timePopoverOpen">
-                  <PopoverTrigger as-child>
-                    <button
-                      type="button"
-                      class="flex items-center gap-1.5 bg-white border border-stone-200 hover:border-stone-400 rounded-xl px-2.5 py-2 shrink-0 text-stone-800 font-mono text-xs font-medium cursor-pointer transition-colors"
-                      title="选择每日出发时间"
-                    >
-                      <span class="i-lucide-clock text-xs text-stone-400" />
-                      <span>{{ store.startTime }}</span>
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverPortal>
-                    <PopoverContent
-                      side="bottom"
-                      align="start"
-                      :side-offset="6"
-                      class="z-50 rounded-2xl bg-white/96 backdrop-blur-xl border border-stone-900/10 shadow-[0_16px_42px_-10px_rgba(15,23,42,0.24)] p-3 w-[248px] space-y-3 focus:outline-none"
-                    >
-                      <div class="flex items-center justify-between">
-                        <span class="text-[11px] font-semibold text-stone-800">每日出发时间</span>
-                        <span class="text-xs font-mono font-bold text-stone-900 bg-stone-100 px-2 py-0.5 rounded-full">
-                          {{ store.startTime }}
-                        </span>
-                      </div>
-
-                      <!-- 快捷出行时段 -->
-                      <div class="grid grid-cols-2 gap-1.5">
-                        <button
-                          v-for="item in TIME_QUICK_PRESETS"
-                          :key="item.value"
-                          type="button"
-                          class="px-2.5 py-1.5 rounded-xl text-[11px] border flex items-center justify-between cursor-pointer transition-all"
-                          :class="store.startTime === item.value
-                            ? 'bg-stone-900 border-stone-900 text-white font-medium'
-                            : 'bg-stone-50 border-stone-200/80 hover:border-stone-400 text-stone-700'"
-                          @click="selectStartTime(item.value, true)"
-                        >
-                          <span>{{ item.label }}</span>
-                          <span class="font-mono text-[10px] opacity-80">{{ item.value }}</span>
-                        </button>
-                      </div>
-
-                      <!-- 小时选择 -->
-                      <div class="space-y-1">
-                        <div class="text-[10px] font-medium text-stone-400">小时</div>
-                        <div class="grid grid-cols-6 gap-1">
-                          <button
-                            v-for="hh in HOUR_OPTIONS"
-                            :key="hh"
-                            type="button"
-                            class="py-1 rounded-lg font-mono text-[11px] cursor-pointer transition-all"
-                            :class="currentHour === hh
-                              ? 'bg-stone-900 text-white font-semibold'
-                              : 'bg-stone-50 hover:bg-stone-100 text-stone-700'"
-                            @click="selectHour(hh)"
-                          >
-                            {{ hh }}
-                          </button>
-                        </div>
-                      </div>
-
-                      <!-- 分钟选择 -->
-                      <div class="space-y-1">
-                        <div class="text-[10px] font-medium text-stone-400">分钟</div>
-                        <div class="grid grid-cols-4 gap-1">
-                          <button
-                            v-for="mm in MINUTE_OPTIONS"
-                            :key="mm"
-                            type="button"
-                            class="py-1 rounded-lg font-mono text-[11px] cursor-pointer transition-all"
-                            :class="currentMinute === mm
-                              ? 'bg-stone-900 text-white font-semibold'
-                              : 'bg-stone-50 hover:bg-stone-100 text-stone-700'"
-                            @click="selectMinute(mm)"
-                          >
-                            :{{ mm }}
-                          </button>
-                        </div>
-                      </div>
-                    </PopoverContent>
-                  </PopoverPortal>
-                </PopoverRoot>
-
-                <button
-                  type="button"
-                  class="btn-primary flex-1 py-2.5 rounded-xl text-xs inline-flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
-                  :disabled="!canCompileInput || store.loading"
-                  :title="canCompileInput ? '生成并优化空间动线' : '请先输入目的地或上传截图'"
-                  @click="handleCompileFromInput()"
-                >
-                  <span class="i-lucide-route text-sm" />
-                  {{ store.isStreaming ? `规划中 ${store.compileProgress}%` : '编译动线' }}
-                </button>
-              </div>
+              <!-- 全宽曜石黑主按钮（出发时间由 AI 动态建议并在时间轴上随时微调） -->
+              <button
+                type="button"
+                class="btn-primary w-full py-2.5 rounded-xl text-xs inline-flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                :disabled="!canCompileInput || store.loading"
+                :title="canCompileInput ? '生成并优化空间动线' : '请先输入目的地或上传截图'"
+                @click="handleCompileFromInput()"
+              >
+                <span class="i-lucide-route text-sm" />
+                {{ store.isStreaming ? `规划中 ${store.compileProgress}%` : '编译动线' }}
+              </button>
 
               <p v-if="store.errorMsg" class="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
                 {{ store.errorMsg }}
@@ -1300,7 +1146,7 @@ function handleToggleHistoryRecord(recordId: string) {
                   v-for="q in ['整体更轻松慢游', '多加地道美食', '避开商业街']"
                   :key="q"
                   type="button"
-                  class="px-2.5 py-0.5 rounded-full bg-white hover:bg-stone-100 border border-stone-200 text-[10px] text-stone-600 cursor-pointer transition-colors"
+                  class="px-2.5 py-0.5 rounded-full bg-white hover:bg-stone-100 border border-stone-200 text-[10px] text-stone-600 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-white"
                   :disabled="store.refining"
                   @click="handleSendRefine(q)"
                 >
@@ -1308,22 +1154,26 @@ function handleToggleHistoryRecord(recordId: string) {
                 </button>
               </div>
 
-              <div class="flex items-center gap-1.5 rounded-xl bg-white border border-stone-200 focus-within:border-stone-900/40 p-1 transition-all">
+              <div
+                class="flex items-center gap-1.5 rounded-xl bg-white border border-stone-200 focus-within:border-stone-900/40 p-1 transition-all"
+                :class="store.refining ? 'bg-stone-50 opacity-75' : ''"
+              >
                 <input
                   v-model="refineInput"
                   type="text"
                   placeholder="想怎么改？如“去掉磁器口，换成江景茶馆”"
-                  class="flex-1 px-2 py-1 text-[11px] text-stone-900 placeholder-stone-400 focus:outline-none min-w-0"
+                  class="flex-1 px-2 py-1 text-[11px] text-stone-900 placeholder-stone-400 focus:outline-none min-w-0 disabled:cursor-not-allowed disabled:text-stone-400"
                   :disabled="store.refining"
                   @keydown.enter.prevent="handleSendRefine()"
                 >
                 <button
                   type="button"
-                  class="btn-primary px-3 py-1.5 rounded-lg text-[11px] shrink-0 disabled:opacity-40"
+                  class="btn-primary px-3 py-1.5 rounded-lg text-[11px] shrink-0 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1"
                   :disabled="store.refining || !refineInput.trim()"
                   @click="handleSendRefine()"
                 >
-                  {{ store.refining ? '调整中' : '发送' }}
+                  <span v-if="store.refining" class="i-lucide-loader-circle animate-spin text-xs" />
+                  <span>{{ store.refining ? '调整中' : '发送' }}</span>
                 </button>
               </div>
             </div>
@@ -1355,24 +1205,43 @@ function handleToggleHistoryRecord(recordId: string) {
               />
             </button>
 
-            <div v-if="anchorsExpanded" class="px-3 pb-3 pt-0.5 space-y-2">
+            <div v-if="anchorsExpanded" class="px-3 pb-3 pt-0.5 space-y-2.5">
               <div class="space-y-1">
-                <div class="flex items-center justify-between text-[10px] text-stone-500">
-                  <span>起点锚点（高铁站/酒店）</span>
+                <div class="text-[10px] text-stone-500">
+                  起点锚点（高铁站/酒店）
+                </div>
+                <div
+                  v-if="store.startAnchor"
+                  class="flex items-center justify-between gap-2 rounded-xl bg-white border border-indigo-200/90 px-2.5 py-2 shadow-xs"
+                >
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-5 h-5 rounded-full bg-stone-900 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                      起
+                    </span>
+                    <div class="min-w-0">
+                      <div class="text-xs font-semibold text-stone-900 truncate">
+                        {{ store.startAnchor.name }}
+                      </div>
+                      <div v-if="store.startAnchor.district" class="text-[10px] text-stone-400 truncate">
+                        {{ store.startAnchor.district }}
+                      </div>
+                    </div>
+                  </div>
                   <button
-                    v-if="store.startAnchor"
                     type="button"
-                    class="text-rose-600 hover:underline cursor-pointer"
+                    class="w-6 h-6 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500 hover:text-stone-900 text-[11px] flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                    title="移除起点锚点并重新选择"
                     @click="store.clearAnchor('start')"
                   >
-                    清除「{{ store.startAnchor.name }}」
+                    ✕
                   </button>
                 </div>
                 <PoiSuggestInput
+                  v-else
                   v-model="startAnchorInput"
                   :city="store.city || store.compiled?.city || ''"
                   kind="any"
-                  :placeholder="store.startAnchor ? store.startAnchor.name : `如 ${store.city || '上海'}虹桥站`"
+                  :placeholder="`如 ${store.city || '上海'}虹桥站`"
                   button-label="锁定"
                   :disabled="store.anchorResolving"
                   @select="(item) => handleSelectAnchorSuggestion('start', item)"
@@ -1381,22 +1250,41 @@ function handleToggleHistoryRecord(recordId: string) {
               </div>
 
               <div class="space-y-1">
-                <div class="flex items-center justify-between text-[10px] text-stone-500">
-                  <span>终点锚点（机场/回酒店）</span>
+                <div class="text-[10px] text-stone-500">
+                  终点锚点（机场/回酒店）
+                </div>
+                <div
+                  v-if="store.endAnchor"
+                  class="flex items-center justify-between gap-2 rounded-xl bg-white border border-indigo-200/90 px-2.5 py-2 shadow-xs"
+                >
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-5 h-5 rounded-full bg-stone-900 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                      终
+                    </span>
+                    <div class="min-w-0">
+                      <div class="text-xs font-semibold text-stone-900 truncate">
+                        {{ store.endAnchor.name }}
+                      </div>
+                      <div v-if="store.endAnchor.district" class="text-[10px] text-stone-400 truncate">
+                        {{ store.endAnchor.district }}
+                      </div>
+                    </div>
+                  </div>
                   <button
-                    v-if="store.endAnchor"
                     type="button"
-                    class="text-rose-600 hover:underline cursor-pointer"
+                    class="w-6 h-6 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500 hover:text-stone-900 text-[11px] flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                    title="移除终点锚点并重新选择"
                     @click="store.clearAnchor('end')"
                   >
-                    清除「{{ store.endAnchor.name }}」
+                    ✕
                   </button>
                 </div>
                 <PoiSuggestInput
+                  v-else
                   v-model="endAnchorInput"
                   :city="store.city || store.compiled?.city || ''"
                   kind="any"
-                  :placeholder="store.endAnchor ? store.endAnchor.name : `如 ${store.city || '上海'}浦东机场`"
+                  :placeholder="`如 ${store.city || '上海'}浦东机场`"
                   button-label="锁定"
                   :disabled="store.anchorResolving"
                   @select="(item) => handleSelectAnchorSuggestion('end', item)"
@@ -1502,7 +1390,7 @@ function handleToggleHistoryRecord(recordId: string) {
                   ? 'bg-indigo-600 text-white'
                   : 'bg-white border border-indigo-200 text-indigo-800 hover:bg-indigo-100/60'"
                 :disabled="store.hotelHubLoading"
-                @click="store.toggleHotelHubOnMap()"
+                @click="handleToggleHotelHub()"
               >
                 {{ store.hotelHubLoading ? '计算中...' : (store.showHotelHubOnMap ? '隐藏地图热区' : '地图高亮热区') }}
               </button>
@@ -1671,6 +1559,7 @@ function handleToggleHistoryRecord(recordId: string) {
                 </p>
                 <div class="grid grid-cols-3 gap-1.5">
                   <button
+                    v-if="store.days < 14"
                     type="button"
                     class="py-1.5 px-1.5 rounded-xl bg-stone-900 text-white text-[10px] font-medium cursor-pointer hover:bg-stone-800"
                     @click="store.splitOutliersToNewDay()"
@@ -1848,6 +1737,7 @@ function handleToggleHistoryRecord(recordId: string) {
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
           <button
+            v-if="store.days < 14"
             type="button"
             class="px-3 py-1.5 rounded-full bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-medium cursor-pointer transition-colors"
             @click="store.splitOutliersToNewDay()"

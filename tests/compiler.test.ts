@@ -150,6 +150,8 @@ test('突发爆满与延误闭馆重编译：正确替换错峰 Plan B 与处理
 
 test('模糊意图识别、城市/天数提取与 AI 澄清卡兜底', async () => {
   assert.equal(detectCityFromText('我想去成都玩三天', '上海'), '成都', '文本中的目标城市应优先于旧 cityHint')
+  assert.equal(detectCityFromText('我想去新疆玩5天 阿勒泰是我必须去的'), '阿勒泰', '应准确锁定阿勒泰而不是贪婪匹配出“新疆玩”')
+  assert.equal(detectCityFromText('我想去大理玩3天'), '大理', '通用正则非贪婪提取不应吃掉“玩”字')
   assert.equal(detectDaysFromText('我想去成都玩三天'), 3, '应识别中文“三天”为 3 天')
   assert.equal(detectDaysFromText('周末两天去杭州'), 2, '应识别“两天”为 2 天')
 
